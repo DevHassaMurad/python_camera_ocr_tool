@@ -1,0 +1,303 @@
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { drawFrame } from './drawFrame.js'
+
+const CAMERA_WIDTH = 1280
+
+const CAMERA_ERRORS = {
+  NotAllowedError: 'Camera access is blocked. Allow it in the browser’s site settings, then start again.',
+  NotFoundError: 'No camera found. Connect one, then start again.',
+  NotReadableError: 'The camera is in use by another app. Close that app, then start again.',
+  OverconstrainedError: 'That camera is no longer available. Choose another one.',
+}
+
+const FRAME = 1 / 30
+
+const mix = (a, b, t) => a.map((value, i) => value + (b[i] - value) * t)
+
+/** Boxes at a moment between two scans: matching tracks glide, the rest show near their own scan. */
+function between(a, b, t) {
+  const merge = (from, to) => {
+    const later = new Map(to.filter((item) => item.track !== null).map((item) => [item.track, item]))
+    const result = []
+    for (const item of from) {
+      const match = later.get(item.track)
+      if (match) {
+        later.delete(item.track)
+        result.push({ ...match, box: mix(item.box, match.box, t) })
+      } else if (t < 0.5) result.push(item)
+    }
+    if (t >= 0.5) result.push(...later.values(), ...to.filter((item) => item.track === null))
+    return result
+  }
+  return { vehicles: merge(a.vehicles, b.vehicles), plates: merge(a.plates, b.plates) }
+}
+
+/**
+ * Runs scanning sessions against the server and paints the result on the canvas.
+ *
+ * Sample: the browser plays the video while the server scans moments slightly ahead of it, so
+ * playback keeps its speed however slow scanning is. Camera: each frame is shown once scanned.
+ *
+ * status: idle | connecting | running | paused | ended
+ */
+export function useScanner(canvasRef, { speed, gray }) {
+  const [status, setStatus] = useState('idle')
+  const [error, setError] = useState(null)
+  const [vehicles, setVehicles] = useState({})
+  const [captures, setCaptures] = useState({})
+  const [progress, setProgress] = useState({ time: 0, duration: 0, fps: 0 })
+  const session = useRef(null)
+  const settings = useRef({ speed, gray })
+
+  const applyChanges = useCallback((scans) => {
+    const news = scans.filter((scan) => !scan.applied &&
+      (scan.changed.length || scan.removed.length || Object.keys(scan.captures ?? {}).length))
+    scans.forEach((scan) => (scan.applied = true))
+    if (!news.length) return
+    setCaptures((previous) => {
+      const next = { ...previous }
+      for (const scan of news) {
+        for (const [id, item] of Object.entries(scan.captures ?? {})) {
+          if (item) next[id] = item
+          else delete next[id]
+        }
+      }
+      return next
+    })
+    setVehicles((previous) => {
+      const next = { ...previous }
+      for (const { removed, changed } of news) {
+        removed.forEach((id) => delete next[id])
+        changed.forEach((vehicle) => (next[vehicle.id] = vehicle))
+      }
+      return next
+    })
+  }, [])
+
+  const close = useCallback(() => {
+    const me = session.current
+    session.current = null
+    if (!me) return
+    applyChanges(me.scans) // keep results that were scanned but not shown yet
+    me.socket?.close()
+    me.stream?.getTracks().forEach((track) => track.stop())
+    if (me.video) {
+      me.video.pause()
+      me.video.srcObject = null
+      me.video.removeAttribute('src')
+      me.video.load()
+    }
+  }, [applyChanges])
+
+  useEffect(() => close, [close])
+
+  // Speed and grayscale can change while scanning
+  useEffect(() => {
+    settings.current = { speed, gray }
+    const me = session.current
+    if (!me) return
+    if (me.video && !me.stream) me.video.playbackRate = speed
+    if (me.socket?.readyState === WebSocket.OPEN) me.socket.send(JSON.stringify({ gray }))
+    me.paint?.()
+  }, [speed, gray])
+
+  const start = useCallback(async ({ source, deviceId }) => {
+    close()
+    const me = { paused: false, scans: [], busy: false, fps: 0, lastReply: 0 }
+    session.current = me
+    const active = () => session.current === me
+    const fail = (message) => {
+      if (!active()) return
+      close()
+      setError(message)
+      setStatus('idle')
+    }
+
+    setError(null)
+    setVehicles({})
+    setCaptures({})
+    setProgress({ time: 0, duration: 0, fps: 0 })
+    setStatus('connecting')
+
+    const video = document.createElement('video')
+    video.muted = true
+    video.playsInline = true
+
+    if (source === 'camera') {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { width: { ideal: 1920 }, ...(deviceId && { deviceId: { exact: deviceId } }) },
+        })
+        if (!active()) return stream.getTracks().forEach((track) => track.stop())
+        me.stream = stream
+        me.video = video
+        stream.getVideoTracks()[0].onended = () => fail('The camera was disconnected.')
+        video.srcObject = stream
+        await video.play()
+      } catch (e) {
+        return fail(CAMERA_ERRORS[e.name] ?? `Could not start the camera: ${e.message}`)
+      }
+    } else {
+      me.video = video
+      video.preload = 'auto'
+      video.src = '/sample-video'
+      try {
+        await new Promise((resolve, reject) => {
+          video.onloadeddata = resolve
+          video.onerror = reject
+        })
+      } catch {
+        return fail('Could not load the sample video. Check that server.py is running and sample.mp4 exists.')
+      }
+      video.playbackRate = settings.current.speed
+    }
+    if (!active()) return
+
+    const scheme = location.protocol === 'https:' ? 'wss' : 'ws'
+    const socket = new WebSocket(`${scheme}://${location.host}/ws`)
+    me.socket = socket
+    // One scan in flight at a time, so a slow scanner never builds up a backlog
+    const request = (message) => {
+      me.busy = true
+      me.askedAt = performance.now()
+      socket.send(message)
+    }
+    const ready = () => active() && !me.busy && !me.paused && socket.readyState === WebSocket.OPEN
+
+    if (source === 'camera') startCamera()
+    else startSample()
+
+    function startCamera() {
+      let sent
+      let shown
+      me.paint = () => shown && canvasRef.current && drawFrame(canvasRef.current, shown.image, shown.scan, settings.current.gray)
+      me.pump = () => {
+        if (!ready()) return
+        const scale = Math.min(1, CAMERA_WIDTH / video.videoWidth)
+        sent = document.createElement('canvas')
+        sent.width = Math.round(video.videoWidth * scale)
+        sent.height = Math.round(video.videoHeight * scale)
+        sent.getContext('2d').drawImage(video, 0, 0, sent.width, sent.height)
+        me.busy = true
+        sent.toBlob((blob) => active() && socket.readyState === WebSocket.OPEN && request(blob), 'image/jpeg', 0.9)
+      }
+      me.onScan = (scan) => {
+        shown = { image: sent, scan }
+        me.scans = [scan]
+        applyChanges(me.scans)
+        me.paint()
+        setProgress({ time: scan.time, duration: 0, fps: me.fps })
+      }
+    }
+
+    function startSample() {
+      let asked = -1 // position of the latest requested scan
+      let delay = 0.4 // typical seconds per scan
+      let playing = false
+      // Boxes glide towards the next scan, so that one must be finished before it is shown
+      const lead = () => Math.max(2.5 * delay * settings.current.speed, 2 * FRAME)
+
+      me.paint = (time = video.currentTime) => {
+        if (!canvasRef.current || !me.scans.length) return
+        while (me.scans.length > 1 && me.scans[1].time <= time) {
+          applyChanges([me.scans[0]])
+          me.scans.shift()
+        }
+        const [a, b] = me.scans
+        if (a.time <= time) applyChanges([a])
+        const boxes = b ? between(a, b, Math.max(0, (time - a.time) / (b.time - a.time))) : a
+        drawFrame(canvasRef.current, video, boxes, settings.current.gray)
+      }
+
+      me.pump = () => {
+        if (!ready()) return
+        const goal = video.currentTime + lead()
+        let next = 0
+        if (asked >= 0) {
+          if (playing && asked >= goal) return // far enough ahead
+          next = Math.max(asked + FRAME, playing ? goal : asked + delay * settings.current.speed)
+        }
+        if (next >= video.duration) return
+        asked = next
+        request(JSON.stringify({ scan: next }))
+      }
+
+      me.onScan = (scan) => {
+        if (me.scans.length) delay = delay * 0.7 + ((performance.now() - me.askedAt) / 1000) * 0.3
+        me.scans.push(scan)
+        if (!playing) {
+          me.paint()
+          if (scan.time >= lead()) {
+            playing = true
+            me.play()
+          }
+        }
+      }
+
+      me.play = () => {
+        if (playing && !me.paused) video.play().catch((e) => e.name !== 'AbortError' && fail(`Could not play the video: ${e.message}`))
+      }
+
+      const onFrame = (_, { mediaTime }) => {
+        if (!active()) return
+        me.paint(mediaTime)
+        me.pump()
+        video.requestVideoFrameCallback(onFrame)
+      }
+      video.requestVideoFrameCallback(onFrame)
+      video.ontimeupdate = () => {
+        if (!active()) return
+        setProgress({ time: video.currentTime, duration: video.duration, fps: me.fps })
+        me.pump() // video frames are not reported while the tab is hidden
+      }
+      video.onended = () => {
+        if (!active()) return
+        close()
+        setStatus('ended')
+      }
+    }
+
+    socket.onopen = () => {
+      if (!active()) return
+      socket.send(JSON.stringify({ gray: settings.current.gray }))
+      setStatus('running')
+      me.pump()
+    }
+
+    socket.onmessage = ({ data }) => {
+      if (!active()) return
+      const scan = JSON.parse(data)
+      me.busy = false
+      const now = performance.now()
+      if (me.lastReply) {
+        const fps = 1000 / (now - me.lastReply)
+        me.fps = me.fps ? me.fps * 0.85 + fps * 0.15 : fps
+      }
+      me.lastReply = now
+      if (!scan.skipped) me.onScan(scan)
+      me.pump()
+    }
+
+    socket.onclose = () => fail('Lost the connection to the scanner. Check that server.py is running, then start again.')
+  }, [applyChanges, canvasRef, close])
+
+  const setPaused = useCallback((paused) => {
+    const me = session.current
+    if (!me) return
+    me.paused = paused
+    me.lastReply = 0 // do not count the pause as a slow scan
+    if (!me.stream) {
+      if (paused) me.video.pause()
+      else me.play()
+    }
+    me.pump()
+    setStatus(paused ? 'paused' : 'running')
+  }, [])
+
+  const stop = useCallback(() => {
+    close()
+    setStatus('idle')
+  }, [close])
+
+  return { status, error, vehicles, captures, progress, start, stop, setPaused }
+}

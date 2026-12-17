@@ -221,3 +221,25 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Frontend
+node_modules/
+
+# Converted models and preview video, rebuilt on first run
+models/
+cache/
+
+# Local training data, weights and recordings
+/*.yolov8/
+*.pt
+*.onnx
+*.gguf
+*.mp4
+*.avi
+
+# Scanner exports and local diagnostics
+/results.csv
+/vehicles.csv
+/*interpolated*.csv
+/kernel.errors.txt
+/.kilo/

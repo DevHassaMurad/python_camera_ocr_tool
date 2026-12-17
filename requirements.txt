@@ -1,0 +1,13 @@
+ultralytics==8.4.202
+pandas==3.0.3
+opencv-python==4.14.0.94
+numpy==2.4.6
+scipy==1.18.1
+easyocr==1.7.2
+filterpy==2.0.0
+huggingface_hub==2.4.0
+fastapi==0.136.1
+uvicorn==0.47.0
+websockets==17.4
+openvino==2026.5.1
+av==19.1.0
