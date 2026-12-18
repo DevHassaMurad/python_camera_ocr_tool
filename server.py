@@ -2,6 +2,7 @@
 import asyncio
 import base64
 import json
+import threading
 import time
 from pathlib import Path
 
@@ -12,6 +13,7 @@ from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconn
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
+from scripts.adjust import Adjuster
 from scripts.pipeline import Models, Pipeline
 from scripts.preview import make_preview
 from scripts.vision import transcribe
@@ -19,13 +21,44 @@ from scripts.captures import Captures
 
 ROOT = Path(__file__).parent
 SAMPLE_VIDEO = ROOT / 'sample.mp4'
-SAMPLE_PREVIEW = ROOT / 'cache' / 'sample_preview.mp4'
+VIDEO_DIR = ROOT / 'videos'
+PREVIEW_DIR = ROOT / 'cache' / 'previews'
+VIDEO_TYPES = {'.mp4', '.mov', '.mkv', '.avi', '.m4v', '.webm'}
 FRONTEND = ROOT / 'frontend' / 'dist'
 # Browsers let any website open a WebSocket to localhost, so check who is asking
 ALLOWED_ORIGINS = {f'http://{host}:{port}' for host in ('localhost', '127.0.0.1') for port in (8000, 5173)}
 
 app = FastAPI()
 models = Models()
+
+
+def list_videos():
+    """Videos the UI can scan, by file name: everything in videos/, plus sample.mp4 if present."""
+    videos = {}
+    if VIDEO_DIR.is_dir():
+        videos = {p.name: p for p in sorted(VIDEO_DIR.iterdir()) if p.is_file() and p.suffix.lower() in VIDEO_TYPES}
+    if SAMPLE_VIDEO.exists():
+        videos.setdefault(SAMPLE_VIDEO.name, SAMPLE_VIDEO)
+    return videos
+
+
+def preview_path(video):
+    """The small playback copy of a video. Named after its size and time, so a replaced file gets a new one."""
+    stat = video.stat()
+    return PREVIEW_DIR / f'{video.stem}-{stat.st_size}-{int(stat.st_mtime)}.mp4'
+
+
+def prepare_previews():
+    """Make playback copies of all videos that lack one. Until then the browser plays the original."""
+    for name, video in list_videos().items():
+        target = preview_path(video)
+        if target.exists():
+            continue
+        print(f'Preparing {name} for playback (first run only)...', flush=True)
+        try:
+            make_preview(video, target)
+        except Exception as exc:  # a broken file must not stop the others
+            print(f'Could not prepare {name}: {exc}', flush=True)
 
 
 def encode_jpeg(image, quality=75):
@@ -63,25 +96,28 @@ def scan(pipeline, frame, now, snapshots):
 class Session:
     """One scanning session: its own tracker, results and settings."""
 
-    def __init__(self):
-        self.pipeline = Pipeline(models, ocr_per_frame=2)
+    def __init__(self, video=SAMPLE_VIDEO):
+        self.video = video
+        self.pipeline = Pipeline(models, ocr_per_frame=12)
         self.snapshots = Captures()
         self.gray = False
+        self.adjuster = Adjuster()
         self.started = time.monotonic()
         self.cap = None
         self.next_frame = 0
 
     def scan(self, frame, now):
+        frame = self.adjuster.apply(frame)
         if self.gray:
             # The models expect three channels
             frame = cv2.cvtColor(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), cv2.COLOR_GRAY2BGR)
         return scan(self.pipeline, frame, now, self.snapshots)
 
     def scan_sample(self, position):
-        """Scan the sample video at a position in seconds. Positions must increase."""
+        """Scan the session's video at a position in seconds. Positions must increase."""
         if self.cap is None:
             # Hardware decoding leaves the CPU free for scanning; falls back to software
-            self.cap = cv2.VideoCapture(str(SAMPLE_VIDEO), cv2.CAP_FFMPEG,
+            self.cap = cv2.VideoCapture(str(self.video), cv2.CAP_FFMPEG,
                                         [cv2.CAP_PROP_HW_ACCELERATION, cv2.VIDEO_ACCELERATION_ANY])
         fps = self.cap.get(cv2.CAP_PROP_FPS) or 30
         while self.next_frame < round(position * fps) and self.cap.grab():
@@ -104,18 +140,22 @@ class Session:
 
 
 @app.websocket('/ws')
-async def scanner(ws: WebSocket):
-    """One scanning session. The browser sends one of:
+async def scanner(ws: WebSocket, video: str | None = None):
+    """One scanning session, for one screen of the UI. ?video=<name> picks the video to scan.
 
-    - {"gray": bool}: scan in grayscale from now on. No reply.
-    - {"scan": seconds}: scan the sample video at that position. One JSON reply.
+    The browser sends one of:
+
+    - {"gray": bool, "adjust": {...}}: settings for the following scans, either or both. No reply.
+      adjust: brightness, contrast, shadows, highlights (-1 to 1) and auto (bool); see scripts/adjust.py.
+    - {"scan": seconds}: scan the video at that position. One JSON reply.
     - a binary message: scan this JPEG camera frame. One JSON reply.
     """
-    if ws.headers.get('origin') not in ALLOWED_ORIGINS | {None}:
+    videos = list_videos()
+    if ws.headers.get('origin') not in ALLOWED_ORIGINS | {None} or (video is not None and video not in videos):
         await ws.close(code=1008)
         return
     await ws.accept()
-    session = Session()
+    session = Session(videos[video]) if video else Session()
     try:
         while True:
             message = await ws.receive()
@@ -125,8 +165,11 @@ async def scanner(ws: WebSocket):
                 result = await asyncio.to_thread(session.scan_jpeg, message['bytes'])
             else:
                 command = json.loads(message['text'])
-                if 'gray' in command:
-                    session.gray = bool(command['gray'])
+                if 'gray' in command or 'adjust' in command:
+                    if 'gray' in command:
+                        session.gray = bool(command['gray'])
+                    if isinstance(command.get('adjust'), dict):
+                        session.adjuster.set(command['adjust'])
                     continue
                 result = await asyncio.to_thread(session.scan_sample, float(command['scan']))
             await ws.send_json(result)
@@ -163,9 +206,19 @@ async def verify(request: Request):
     return {'plate': None if result == 'unreadable' else result}
 
 
-@app.get('/sample-video')
-def sample_video():
-    return FileResponse(SAMPLE_PREVIEW if SAMPLE_PREVIEW.exists() else SAMPLE_VIDEO)
+@app.get('/api/videos')
+def videos():
+    """The videos to choose from. ready: its small playback copy exists."""
+    return [{'name': name, 'ready': preview_path(path).exists()} for name, path in list_videos().items()]
+
+
+@app.get('/video/{name}')
+def video_file(name: str):
+    path = list_videos().get(name)
+    if path is None:
+        raise HTTPException(404)
+    preview = preview_path(path)
+    return FileResponse(preview if preview.exists() else path, media_type='video/mp4')
 
 
 if FRONTEND.is_dir():
@@ -173,7 +226,6 @@ if FRONTEND.is_dir():
 
 if __name__ == '__main__':
     models.warm_up()
-    if SAMPLE_VIDEO.exists() and not SAMPLE_PREVIEW.exists():
-        print('Preparing the sample video for playback (first run only, takes a few minutes)...', flush=True)
-        make_preview(SAMPLE_VIDEO, SAMPLE_PREVIEW)
+    # Scanning works meanwhile: it always reads the original
+    threading.Thread(target=prepare_previews, daemon=True).start()
     uvicorn.run(app, host='127.0.0.1', port=8000)

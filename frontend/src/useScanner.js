@@ -40,14 +40,14 @@ function between(a, b, t) {
  *
  * status: idle | connecting | running | paused | ended
  */
-export function useScanner(canvasRef, { speed, gray }) {
+export function useScanner(canvasRef, { speed, gray, adjust, filter }) {
   const [status, setStatus] = useState('idle')
   const [error, setError] = useState(null)
   const [vehicles, setVehicles] = useState({})
   const [captures, setCaptures] = useState({})
   const [progress, setProgress] = useState({ time: 0, duration: 0, fps: 0 })
   const session = useRef(null)
-  const settings = useRef({ speed, gray })
+  const settings = useRef({ speed, gray, adjust, filter })
 
   const applyChanges = useCallback((scans) => {
     const news = scans.filter((scan) => !scan.applied &&
@@ -91,17 +91,17 @@ export function useScanner(canvasRef, { speed, gray }) {
 
   useEffect(() => close, [close])
 
-  // Speed and grayscale can change while scanning
+  // Speed, grayscale and picture adjustments can change while scanning
   useEffect(() => {
-    settings.current = { speed, gray }
+    settings.current = { speed, gray, adjust, filter }
     const me = session.current
     if (!me) return
     if (me.video && !me.stream) me.video.playbackRate = speed
-    if (me.socket?.readyState === WebSocket.OPEN) me.socket.send(JSON.stringify({ gray }))
+    if (me.socket?.readyState === WebSocket.OPEN) me.socket.send(JSON.stringify({ gray, adjust }))
     me.paint?.()
-  }, [speed, gray])
+  }, [speed, gray, adjust, filter])
 
-  const start = useCallback(async ({ source, deviceId }) => {
+  const start = useCallback(async ({ source, deviceId, videoName }) => {
     close()
     const me = { paused: false, scans: [], busy: false, fps: 0, lastReply: 0 }
     session.current = me
@@ -140,21 +140,22 @@ export function useScanner(canvasRef, { speed, gray }) {
     } else {
       me.video = video
       video.preload = 'auto'
-      video.src = '/sample-video'
+      video.src = `/video/${encodeURIComponent(videoName)}`
       try {
         await new Promise((resolve, reject) => {
           video.onloadeddata = resolve
           video.onerror = reject
         })
       } catch {
-        return fail('Could not load the sample video. Check that server.py is running and sample.mp4 exists.')
+        return fail(`Could not load ${videoName}. Check that server.py is running and the file is in videos/.`)
       }
       video.playbackRate = settings.current.speed
     }
     if (!active()) return
 
     const scheme = location.protocol === 'https:' ? 'wss' : 'ws'
-    const socket = new WebSocket(`${scheme}://${location.host}/ws`)
+    const query = source === 'camera' ? '' : `?video=${encodeURIComponent(videoName)}`
+    const socket = new WebSocket(`${scheme}://${location.host}/ws${query}`)
     me.socket = socket
     // One scan in flight at a time, so a slow scanner never builds up a backlog
     const request = (message) => {
@@ -170,7 +171,7 @@ export function useScanner(canvasRef, { speed, gray }) {
     function startCamera() {
       let sent
       let shown
-      me.paint = () => shown && canvasRef.current && drawFrame(canvasRef.current, shown.image, shown.scan, settings.current.gray)
+      me.paint = () => shown && canvasRef.current && drawFrame(canvasRef.current, shown.image, shown.scan, settings.current.filter)
       me.pump = () => {
         if (!ready()) return
         const scale = Math.min(1, CAMERA_WIDTH / video.videoWidth)
@@ -206,7 +207,7 @@ export function useScanner(canvasRef, { speed, gray }) {
         const [a, b] = me.scans
         if (a.time <= time) applyChanges([a])
         const boxes = b ? between(a, b, Math.max(0, (time - a.time) / (b.time - a.time))) : a
-        drawFrame(canvasRef.current, video, boxes, settings.current.gray)
+        drawFrame(canvasRef.current, video, boxes, settings.current.filter)
       }
 
       me.pump = () => {
@@ -259,7 +260,7 @@ export function useScanner(canvasRef, { speed, gray }) {
 
     socket.onopen = () => {
       if (!active()) return
-      socket.send(JSON.stringify({ gray: settings.current.gray }))
+      socket.send(JSON.stringify({ gray: settings.current.gray, adjust: settings.current.adjust }))
       setStatus('running')
       me.pump()
     }

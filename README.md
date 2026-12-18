@@ -39,10 +39,41 @@ cd ..
 python server.py
 ```
 
-Open http://localhost:8000, then play the sample video or start a camera. The first start takes a
-few minutes: it converts the models for faster scanning and makes a small copy of the sample video.
+Open http://localhost:8000. Put video files (`.mp4`, `.mov`, `.mkv`, `.avi`) in `videos/`;
+they appear in the sidebar. On first start the server makes a small 720p playback copy of each
+video in `cache/previews/` (a few minutes per 4K video). Until a copy is ready, the browser plays the original.
+Scanning always reads the full-size original.
 
-Stop a scan to download its results as CSV.
+The screen grid:
+
+- Set the number of screens (1–16) in the sidebar. The grid adapts, for example 6 screens make 3 × 2.
+- Each screen has its own source: any video or any camera. Click a screen to start it, click again to pause.
+- Each screen has its own **Gray** (scan in grayscale) and **Report** (include its plates in the report) toggles
+  and its own playback speed. Screens share the CPU, so more screens means fewer scans per screen; slower speeds catch more plates.
+- **Start all** and **Stop all** control every screen. **Spread over screens** gives each idle screen a video, in order.
+- Expand a screen to full size with its ⤢ button; Esc returns to the grid.
+
+Each screen's ☀ button opens picture adjustments: brightness, contrast, shadows, highlights and
+**Auto light** (local contrast), with presets for bright sun, shade, dusk and haze. They change the
+frames the scanner reads, not only the view. Leave a screen on **Normal** unless its light needs help:
+a preset for the wrong light lowers accuracy.
+
+### How distant plates are read
+
+Highway cameras see plates only 50–100 px wide in a 4K frame. The scanner:
+
+1. finds vehicles at 1280 px (instead of the detector's usual 640 px);
+2. searches for plates inside each vehicle, cut from the full-resolution frame and enlarged,
+   which finds plates a whole-frame search misses entirely;
+3. reads them with `fast-plate-ocr` (`cct-xs-v2-global-model`), a recognizer trained on number
+   plates: about three times as many plates as EasyOCR, at ~8 ms a plate;
+4. votes over all readings of a vehicle, character by character.
+
+Plates narrower than about 35 px, or blurred by motion, stay unreadable; aim or zoom the
+camera so plates are at least 50 px wide.
+
+The right-hand **Plates** tab lists the plates from screens with Report on. **Download CSV** includes
+the screen and the video or camera for each plate.
 
 ### Local vision verification
 
@@ -51,7 +82,7 @@ When a better crop appears it replaces the earlier one. After the scan,
 OCR readings below 50% confidence also appear for review. Starting a new
 scan or refreshing clears the snapshots.
 
-After a video ends or you press Stop, select **Verify with AI** to send only
+After a screen's video ends or you press Stop, open the sidebar's **Review** tab and select **Verify with AI** to send only
 unread and low-confidence crops to the local vision model. Compare the snapshot
 with the OCR reading and AI suggestion. Use **Keep OCR**, **Accept AI** or
 **Use AI** to choose a reading. Use **Edit** to enter a correction yourself.

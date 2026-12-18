@@ -1,4 +1,6 @@
 const COLUMNS = {
+  screen: (v) => v.screen ?? '',
+  feed: (v) => v.feed ?? '',
   license_number: (v) => v.plate,
   vehicle_type: (v) => v.type ?? '',
   confidence: (v) => v.score?.toFixed(2) ?? '',
@@ -14,7 +16,8 @@ export function downloadCsv(vehicles) {
   const rows = [...vehicles]
     .sort((a, b) => a.firstSeen - b.firstSeen)
     .map((vehicle) => Object.values(COLUMNS).map((value) => value(vehicle)))
-  const csv = [Object.keys(COLUMNS), ...rows].map((row) => row.join(',')).join('\r\n') + '\r\n'
+  const cell = (value) => (/[",\r\n]/.test(String(value)) ? `"${String(value).replace(/"/g, '""')}"` : value)
+  const csv = [Object.keys(COLUMNS), ...rows].map((row) => row.map(cell).join(',')).join('\r\n') + '\r\n'
 
   const now = new Date()
   const stamp = new Date(now - now.getTimezoneOffset() * 60000).toISOString().slice(0, 19).replace(/[T:]/g, '-')

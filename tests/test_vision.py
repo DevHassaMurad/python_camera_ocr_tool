@@ -57,7 +57,7 @@ class VisionTests(unittest.TestCase):
         self.assertEqual(self.update(), {})
         self.registry.observe(8, 'AB12CDE', 0.2, self.frame, 1)
         self.assertEqual(self.update(), {})
-        self.registry.observe(8, 'AB12CDE', 0.8, self.frame, 2)
+        self.registry.observe(8, 'AB12CDE', 0.95, self.frame, 2)
         self.assertEqual(self.update(), {8: None})
         model.assert_not_called()
 
@@ -80,7 +80,7 @@ class VisionTests(unittest.TestCase):
         self.assertEqual(self.update(), {})
         self.face[:] = original
         self.assertNotEqual(first['crop'], self.update()[-1]['crop'])
-        self.registry.observe(8, 'AB12CDE', 0.8, self.frame, 2)
+        self.registry.observe(8, 'AB12CDE', 0.95, self.frame, 2)
         self.assertEqual(self.update(), {-1: None})
 
     def test_ignore_badge_blank_and_partial_text(self):

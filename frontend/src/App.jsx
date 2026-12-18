@@ -1,13 +1,33 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
+import { NEUTRAL } from './adjust.js'
 import { downloadCsv } from './downloadCsv.js'
-import { useScanner } from './useScanner.js'
+import Icon from './icons.jsx'
+import Screen, { camLabel, clock } from './Screen.jsx'
 
-const SPEEDS = [0.25, 0.5, 1, 1.5, 2]
-
-const clock = (seconds) =>
-  `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`
+const MAX_SCREENS = 16
+const PRESETS = [1, 2, 4, 6, 9, 12, 16]
+const STORAGE = 'plate-scanner-layout'
+const REVIEW_BELOW = 0.85 // readings less confident than this are offered for review
 
 const spaced = (plate) => `${plate.slice(0, 4)} ${plate.slice(4)}`
+const screenOf = (key) => key.split(':')[0]
+
+const blank = (id) => ({ id, source: 'video', video: '', deviceId: '', gray: false, report: true, speed: 0.5, adjust: NEUTRAL })
+
+/** Screen count and per-screen settings, kept between visits. */
+function loadLayout() {
+  const fallback = { count: 4, configs: Array.from({ length: MAX_SCREENS }, (_, i) => blank(i)) }
+  try {
+    const saved = JSON.parse(localStorage.getItem(STORAGE))
+    if (!saved) return fallback
+    return {
+      count: Math.min(MAX_SCREENS, Math.max(1, Number(saved.count) || 4)),
+      configs: fallback.configs.map((config, i) => ({ ...config, ...saved.configs?.[i], id: i })),
+    }
+  } catch {
+    return fallback
+  }
+}
 
 function useCameras(refreshKey) {
   const [cameras, setCameras] = useState([])
@@ -24,86 +44,243 @@ function useCameras(refreshKey) {
   return cameras
 }
 
+/** The videos in videos/ on the server. Checks again while playback copies are being prepared. */
+function useVideos() {
+  const [videos, setVideos] = useState(null)
+  useEffect(() => {
+    let timer
+    let stopped = false
+    const load = () => fetch('/api/videos')
+      .then((response) => response.json())
+      .then((list) => {
+        if (stopped) return
+        setVideos(list)
+        if (list.some((video) => !video.ready)) timer = setTimeout(load, 15000)
+      })
+      .catch(() => !stopped && (timer = setTimeout(load, 5000)))
+    load()
+    return () => {
+      stopped = true
+      clearTimeout(timer)
+    }
+  }, [])
+  return videos
+}
+
+function useClock() {
+  const [now, setNow] = useState(() => new Date())
+  useEffect(() => {
+    const timer = setInterval(() => setNow(new Date()), 1000)
+    return () => clearInterval(timer)
+  }, [])
+  return now
+}
+
+function Confidence({ score, reviewed }) {
+  if (reviewed) return <span className="verdict" title={reviewed}>{reviewed}</span>
+  const percent = Math.round((score ?? 0) * 100)
+  const level = percent >= 95 ? 'high' : percent >= REVIEW_BELOW * 100 ? 'mid' : 'low'
+  return (
+    <span className={`confidence ${level}`} title={`OCR confidence ${percent}%`}>
+      <span className="bar"><span style={{ width: `${percent}%` }} /></span>{percent}%
+    </span>
+  )
+}
+
 function PlateRow({ vehicle }) {
   return (
-    <li className="row">
+    <li className="card">
       <img src={vehicle.crop} alt="" />
-      <div>
-        <span className="plate">{spaced(vehicle.plate)}</span>
-        <p>
-          <span className="type">{vehicle.type ?? 'Type unknown'}</span>
+      <div className="card-body">
+        <div className="card-top">
+          <span className="plate">{spaced(vehicle.plate)}</span>
+          <Confidence score={vehicle.score} reviewed={vehicle.reviewed} />
+        </div>
+        <p className="meta">
+          <span className="chip" title={vehicle.feed}>{camLabel(Number(screenOf(vehicle.key)))}</span>
+          <span className="type">{vehicle.type ?? 'Vehicle'}</span>
           <span>{clock(vehicle.lastSeen)}</span>
-          <span>{vehicle.reviewed || `OCR ${Math.round(vehicle.score * 100)}%`}</span>
+          <span>{vehicle.reads}× read</span>
         </p>
       </div>
     </li>
   )
 }
 
-function ReviewRow({ item, answer, recent, accept }) {
+function ReviewRow({ id, item, answer, recent, accept, remove }) {
   const [edit, setEdit] = useState(null)
   const reading = item.plate || answer
   const value = (edit ?? reading ?? '').toUpperCase().replace(/\s/g, '')
   const valid = /^[A-Z]{2}[0-9]{2}[A-Z]{3}$/.test(value)
-  const duplicate = recent.some((v) => v.id !== item.id && v.plate === value)
+  // Only the same screen: two cameras may well see the same vehicle
+  const duplicate = recent.some((v) => v.key !== id && screenOf(v.key) === screenOf(id) && v.plate === value)
+  const problem = !valid ? 'Use the UK format, e.g. AB12 CDE' : duplicate ? 'Already recorded on this screen' : ''
+  const save = () => !problem && accept(value)
   return (
-    <li className="row review">
+    <li className="card review">
+      <button className="card-delete ghost icon" onClick={remove} title="Remove from review" aria-label="Remove from review">
+        <Icon name="close" size={13} />
+      </button>
       <a href={item.crop} download={`plate-${item.time}.jpg`} title="Download snapshot">
         <img src={item.crop} alt={`Plate at ${clock(item.time)}`} />
       </a>
-      <div>
-        {reading ? <span className="plate">{spaced(reading)}</span> : <strong>No OCR result</strong>}
-        <p>{clock(item.time)} {item.plate && `· OCR ${Math.round(item.score * 100)}%`}</p>
-        {answer === null && <p>AI returned no valid plate</p>}
-        {answer && <p>{answer === item.plate ? 'AI agrees' : `AI suggested ${spaced(answer)}`}</p>}
-        {edit !== null && <input autoFocus aria-label="Correct plate" placeholder="AB12 CDE"
-          value={edit} maxLength={8} onChange={(e) => setEdit(e.target.value.toUpperCase())} />}
-        {duplicate && <p>Already recorded</p>}
-        {valid && !duplicate && <button onClick={() => accept(value)}>
-          {edit !== null ? 'Save' : item.plate ? 'Keep OCR' : 'Accept AI'}
-        </button>}
-        {edit === null && answer && item.plate && answer !== item.plate &&
-          !recent.some((v) => v.plate === answer) && <button onClick={() => accept(answer)}>Use AI</button>}
-        <button onClick={() => setEdit(edit === null ? reading ?? '' : null)}>
-          {edit === null ? 'Edit' : 'Cancel'}
-        </button>
+      <div className="card-body">
+        <div className="card-top">
+          {reading ? <span className="plate">{spaced(reading)}</span> : <span className="plate unknown">? ? ? ?</span>}
+          {item.plate && <Confidence score={item.score} />}
+        </div>
+        <p className="meta">
+          <span className="chip" title={item.feed}>{camLabel(Number(screenOf(id)))}</span>
+          <span>{clock(item.time)}</span>
+          {answer === null && <span className="warn">AI: no valid plate</span>}
+          {answer && <span className="ok">{answer === item.plate ? 'AI agrees' : `AI: ${spaced(answer)}`}</span>}
+          {duplicate && <span className="warn">Already recorded</span>}
+        </p>
+        {edit !== null && <>
+          <input autoFocus aria-label="Correct plate" placeholder="AB12 CDE" value={edit} maxLength={8}
+            onChange={(e) => setEdit(e.target.value.toUpperCase())}
+            onKeyDown={(e) => { if (e.key === 'Enter') save(); if (e.key === 'Escape') { e.stopPropagation(); setEdit(null) } }} />
+          {edit.trim() && problem && <span className="field-hint">{problem}</span>}
+        </>}
+        <div className="card-actions">
+          {edit !== null
+            ? <button className="small primary" onClick={save} disabled={!!problem} title={problem || 'Save this plate'}>Save</button>
+            : valid && !duplicate && <button className="small primary" onClick={() => accept(value)}>
+              {item.plate ? 'Keep OCR' : 'Accept AI'}
+            </button>}
+          {edit === null && answer && item.plate && answer !== item.plate &&
+            !recent.some((v) => screenOf(v.key) === screenOf(id) && v.plate === answer) &&
+            <button className="small" onClick={() => accept(answer)}>Use AI</button>}
+          <button className="small ghost" onClick={() => setEdit(edit === null ? reading ?? '' : null)}>
+            {edit === null ? 'Edit' : 'Cancel'}
+          </button>
+        </div>
       </div>
     </li>
   )
 }
 
+function Stat({ label, value, tone }) {
+  return (
+    <div className={`stat${tone ? ` ${tone}` : ''}`}>
+      <span className="stat-value">{value}</span>
+      <span className="stat-label">{label}</span>
+    </div>
+  )
+}
+
 export default function App() {
-  const canvasRef = useRef(null)
-  const [speed, setSpeed] = useState(1)
-  const [gray, setGray] = useState(false)
-  const { status, error, vehicles, captures, progress, start, stop, setPaused } =
-    useScanner(canvasRef, { speed, gray })
+  const [layout, setLayout] = useState(loadLayout)
+  const { count, configs } = layout
+  const videos = useVideos()
+  const now = useClock()
+  const [reports, setReports] = useState({})
+  const [command, setCommand] = useState({ action: null, n: 0 })
+  const [focus, setFocus] = useState(null)
+  const [leftOpen, setLeftOpen] = useState(true)
+  const [rightOpen, setRightOpen] = useState(true)
+  const [tab, setTab] = useState('plates')
+  const [search, setSearch] = useState('')
   const [answers, setAnswers] = useState({})
   const [accepted, setAccepted] = useState({})
+  const [removed, setRemoved] = useState({})
   const [checking, setChecking] = useState('')
   const [verifyError, setVerifyError] = useState('')
-  const [source, setSource] = useState('sample')
-  const [deviceId, setDeviceId] = useState('')
-  const cameras = useCameras(status)
 
-  const recent = useMemo(
-    () => Object.values({ ...vehicles, ...accepted }).sort((a, b) => b.lastSeen - a.lastSeen),
-    [vehicles, accepted],
-  )
-  const live = status === 'running' || status === 'paused'
-  const busy = live || status === 'connecting'
-  const hasPicture = progress.fps > 0 || progress.time > 0
-  const unresolved = Object.entries(captures)
-    .map(([id, item]) => [`ai-${id}`, item])
-    .filter(([id]) => !accepted[id])
-  if (!busy) {
-    for (const vehicle of recent) {
-      if (!vehicle.reviewed && vehicle.score < 0.5) {
-        unresolved.push([String(vehicle.id), { ...vehicle, time: vehicle.lastSeen }])
+  const running = Object.values(reports).filter((report) => report.busy).length
+  const scanRate = Object.values(reports).reduce((sum, report) => sum + (report.fps || 0), 0)
+  const cameras = useCameras(running)
+
+  useEffect(() => localStorage.setItem(STORAGE, JSON.stringify(layout)), [layout])
+
+  // Give screens without a usable video one of the videos, in turn
+  useEffect(() => {
+    if (!videos?.length) return
+    const names = videos.map((video) => video.name)
+    setLayout((old) => {
+      let changed = false
+      const next = old.configs.map((config, i) => {
+        if (config.source === 'camera' || names.includes(config.video)) return config
+        changed = true
+        return { ...config, video: names[i % names.length] }
+      })
+      return changed ? { ...old, configs: next } : old
+    })
+  }, [videos])
+
+  useEffect(() => {
+    const onKey = (e) => e.key === 'Escape' && setFocus(null)
+    addEventListener('keydown', onKey)
+    return () => removeEventListener('keydown', onKey)
+  }, [])
+
+  const setCount = (value) =>
+    setLayout((old) => ({ ...old, count: Math.min(MAX_SCREENS, Math.max(1, Math.round(Number(value)) || 1)) }))
+
+  const onChange = useCallback((id, patch) =>
+    setLayout((old) => ({ ...old, configs: old.configs.map((c) => (c.id === id ? { ...c, ...patch } : c)) })), [])
+
+  const onReport = useCallback((id, report) => setReports((old) => {
+    const next = { ...old }
+    if (report) next[id] = report
+    else delete next[id]
+    return next
+  }), [])
+
+  // A new run on a screen replaces its earlier results, including reviews of them
+  const onStart = useCallback((id) => {
+    const keep = (old) => Object.fromEntries(Object.entries(old).filter(([key]) => screenOf(key) !== String(id)))
+    setAnswers(keep)
+    setAccepted(keep)
+    setRemoved(keep)
+  }, [])
+
+  const onFocus = useCallback((id) => setFocus((old) => (old === id ? null : id)), [])
+
+  function spreadVideos() {
+    if (!videos?.length) return
+    setLayout((old) => ({
+      ...old,
+      configs: old.configs.map((config, i) => (reports[config.id]?.busy ? config
+        : { ...config, source: 'video', video: videos[i % videos.length].name })),
+    }))
+  }
+
+  const reporting = Object.entries(reports).filter(([id]) => Number(id) < count && configs[id]?.report)
+
+  const plates = {}
+  for (const [id, { vehicles, screen, feed }] of reporting) {
+    for (const vehicle of Object.values(vehicles)) {
+      plates[`${id}:${vehicle.id}`] = { ...vehicle, key: `${id}:${vehicle.id}`, screen, feed }
+    }
+  }
+  for (const [key, vehicle] of Object.entries(accepted)) {
+    if (reporting.some(([id]) => id === screenOf(key))) plates[key] = vehicle
+  }
+  const recent = Object.values(plates).sort((a, b) => b.lastSeen - a.lastSeen)
+  const query = search.toUpperCase().replace(/\s/g, '')
+  const shownPlates = query ? recent.filter((v) => v.plate.includes(query)) : recent
+
+  // Snapshots wait for review until their screen stops
+  const unresolved = []
+  let waiting = 0
+  for (const [id, { vehicles, captures, busy, screen, feed }] of reporting) {
+    if (busy) {
+      waiting += Object.keys(captures).length
+      continue
+    }
+    for (const [captureId, item] of Object.entries(captures)) {
+      const key = `${id}:ai-${captureId}`
+      if (!accepted[key] && !removed[key]) unresolved.push([key, { ...item, screen, feed }])
+    }
+    for (const vehicle of Object.values(vehicles)) {
+      const key = `${id}:${vehicle.id}`
+      if (!accepted[key] && !removed[key] && !vehicle.reviewed && vehicle.score < REVIEW_BELOW) {
+        unresolved.push([key, { ...vehicle, time: vehicle.lastSeen, screen, feed }])
       }
     }
   }
-  const pending = unresolved.filter(([id]) => !answers[id])
+  const pending = unresolved.filter(([id]) => !(id in answers))
 
   async function verify() {
     setVerifyError('')
@@ -123,136 +300,161 @@ export default function App() {
     }
   }
 
-  function accept(id, item, plate) {
+  function accept(key, item, plate) {
     const reviewed = plate === item.plate ? 'OCR confirmed'
-      : plate === answers[id] ? 'AI accepted' : 'Manually entered'
-    setAccepted((old) => ({ ...old, [id]: {
-      ...item, id, plate, reviewed, score: plate === item.plate ? item.score : null,
+      : plate === answers[key] ? 'AI accepted' : 'Manually entered'
+    setAccepted((old) => ({ ...old, [key]: {
+      ...item, id: key, key, plate, reviewed, score: plate === item.plate ? item.score : null,
       reads: item.reads ?? 0, firstSeen: item.firstSeen ?? item.time, lastSeen: item.time,
     } }))
   }
 
-  function begin() {
-    setAnswers({})
-    setAccepted({})
-    setVerifyError('')
-    start({ source, deviceId })
-  }
+  const shown = configs.slice(0, count)
+  const focused = focus !== null && focus < count ? focus : null
+  const columns = Math.ceil(Math.sqrt(count))
+  const rows = Math.ceil(count / columns)
 
   return (
-    <div className="app">
-      <header>
-        <h1>Plate Scanner</h1>
-        <p>Reads UK-format plates (AB12 CDE)</p>
+    <div className={`console${leftOpen ? '' : ' no-left'}${rightOpen ? '' : ' no-right'}`}>
+      <header className="topbar">
+        <button className="ghost icon" onClick={() => setLeftOpen(!leftOpen)}
+          title={leftOpen ? 'Hide controls' : 'Show controls'} aria-label="Toggle controls"><Icon name="panelLeft" /></button>
+        <div className="brand">
+          <span className="logo" aria-hidden="true">AB12</span>
+          <div>
+            <h1>Plate Scanner</h1>
+            <p>Automatic number plate recognition</p>
+          </div>
+        </div>
+        <div className="stats-bar">
+          <Stat label="Screens live" value={<>{running}<span className="dim">/{count}</span></>} tone={running ? 'live' : ''} />
+          <Stat label="Plates read" value={recent.length} />
+          <Stat label="To review" value={unresolved.length + waiting} tone={unresolved.length ? 'warn' : ''} />
+          <Stat label="Scans / s" value={scanRate.toFixed(1)} />
+        </div>
+        <time className="clock" dateTime={now.toISOString()}>
+          {now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+          <span>{now.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' })}</span>
+        </time>
+        <button className="ghost icon" onClick={() => setRightOpen(!rightOpen)}
+          title={rightOpen ? 'Hide plates' : 'Show plates'} aria-label="Toggle plates"><Icon name="panelRight" /></button>
       </header>
 
-      <main>
-        <section className="viewer" aria-label="Video">
-          <div className="stage">
-            <canvas ref={canvasRef} hidden={!hasPicture} />
-            {!hasPicture && (
-              <p className="hint">
-                {busy
-                  ? 'Starting…'
-                  : source === 'sample'
-                    ? 'Start the sample video to watch plates being tracked.'
-                    : 'Start the camera and point it at a number plate.'}
-              </p>
-            )}
-          </div>
-
-          {progress.duration > 0 && (
-            <progress value={progress.time} max={progress.duration} aria-label="Video position" />
-          )}
-          {error && <p className="error" role="alert">{error}</p>}
-
-          {source === 'sample' && speed > 0.5 && (
-            <p className="hint">At this speed some vehicles pass before their plate can be read. Use 0.5x or slower to catch nearly all of them.</p>
-          )}
-
-          <div className="controls">
-            <fieldset className="switch" disabled={busy}>
-              <legend>Source</legend>
-              {[['sample', 'Sample video'], ['camera', 'Camera']].map(([value, text]) => (
-                <label key={value}>
-                  <input type="radio" name="source" checked={source === value} onChange={() => setSource(value)} />
-                  <span>{text}</span>
-                </label>
-              ))}
-            </fieldset>
-
-            {source === 'sample' ? (
-              <label className="field">
-                Speed
-                <select value={speed} onChange={(e) => setSpeed(Number(e.target.value))}>
-                  {SPEEDS.map((value) => <option key={value} value={value}>{value}x</option>)}
-                </select>
-              </label>
-            ) : (
-              <label className="field">
-                Camera
-                <select value={deviceId} disabled={busy} onChange={(e) => setDeviceId(e.target.value)}>
-                  <option value="">Default camera</option>
-                  {cameras.map((camera, i) => (
-                    <option key={camera.deviceId} value={camera.deviceId}>{camera.label || `Camera ${i + 1}`}</option>
-                  ))}
-                </select>
-              </label>
-            )}
-
-            <label className="check">
-              <input type="checkbox" checked={gray} onChange={(e) => setGray(e.target.checked)} />
-              Grayscale
+      <aside className="side left" aria-label="Controls">
+        <section className="panel">
+          <h2><Icon name="grid" size={14} /> Video wall</h2>
+          <div className="count-row">
+            <button onClick={() => setCount(count - 1)} disabled={count <= 1} aria-label="Fewer screens">−</button>
+            <label>
+              <input type="number" min={1} max={MAX_SCREENS} value={count} aria-label="Number of screens"
+                onChange={(e) => e.target.value !== '' && setCount(e.target.value)} />
+              <span>screens</span>
             </label>
-
-            <div className="actions">
-              {hasPicture && (
-                <span className="stats">
-                  {clock(progress.time)}
-                  {progress.duration > 0 && ` / ${clock(progress.duration)}`}
-                  {status === 'running' && `, ${progress.fps.toFixed(1)} scans/s`}
-                </span>
-              )}
-              {live && (
-                <button onClick={() => setPaused(status === 'running')}>
-                  {status === 'running' ? 'Pause' : 'Resume'}
-                </button>
-              )}
-              {busy
-                ? <button onClick={stop}>Stop</button>
-                : <button className="primary" disabled={!!checking} onClick={begin}>
-                    {source === 'sample' ? 'Play sample' : 'Start camera'}
-                  </button>}
-            </div>
+            <button onClick={() => setCount(count + 1)} disabled={count >= MAX_SCREENS} aria-label="More screens">+</button>
+          </div>
+          <div className="segmented">
+            {PRESETS.map((value) => (
+              <button key={value} className={value === count ? 'on' : ''} onClick={() => setCount(value)}>{value}</button>
+            ))}
+          </div>
+          <div className="pair">
+            <button className="primary" onClick={() => setCommand((c) => ({ action: 'start', n: c.n + 1 }))}>
+              <Icon name="play" size={14} /> Start all
+            </button>
+            <button onClick={() => setCommand((c) => ({ action: 'stop', n: c.n + 1 }))} disabled={!running}>
+              <Icon name="stop" size={13} /> Stop all
+            </button>
           </div>
         </section>
 
-        <section className="recent" aria-label="Recent plates">
-          {unresolved.length > 0 && <>
-            <div className="recent-head">
-              <h2>Needs review <span>{unresolved.length}</span></h2>
-              {!busy && (pending.length > 0 || checking) &&
-                <button className="primary" disabled={!!checking} onClick={verify}>
-                  {checking || (pending.every(([id]) => id in answers) ? 'Retry with AI' : 'Verify with AI')}
-                </button>}
-            </div>
-            {busy ? <p className="hint">Snapshots saved for review after the scan.</p> : <>
-              {verifyError && <p role="alert" className="hint">{verifyError}</p>}
-              <ul>{unresolved.map(([id, item]) => (
-                <ReviewRow key={id} item={item} answer={answers[id]} recent={recent}
-                  accept={(plate) => accept(id, item, plate)} />
-              ))}</ul>
-            </>}
-          </>}
-          <div className="recent-head">
-            <h2>Recent plates <span>{recent.length}</span></h2>
-            {recent.length > 0 && !busy && <button onClick={() => downloadCsv(recent)}>Download CSV</button>}
+        <section className="panel">
+          <div className="panel-head">
+            <h2><Icon name="film" size={14} /> Sources</h2>
+            <button className="ghost small" onClick={spreadVideos} disabled={!videos?.length}
+              title="Give each idle screen a video, in order"><Icon name="shuffle" size={14} /> Spread</button>
           </div>
-          {recent.length === 0
-            ? <p className="hint">Each vehicle appears here once, as soon as its plate is read.</p>
-            : <ul>{recent.map((vehicle) => <PlateRow key={vehicle.id} vehicle={vehicle} />)}</ul>}
+          {videos === null ? <p className="hint">Loading…</p>
+            : videos.length === 0 ? <p className="hint">Put video files in the videos/ folder, then reload.</p>
+              : <ul className="sources">
+                {videos.map((video) => {
+                  const on = shown.filter((c) => c.source !== 'camera' && c.video === video.name).map((c) => c.id + 1)
+                  return (
+                    <li key={video.name}>
+                      <span className={`dot${video.ready ? ' ready' : ''}`}
+                        title={video.ready ? 'Ready' : 'Preparing a playback copy; plays the full-size original meanwhile'} />
+                      <span className="name">{video.name}</span>
+                      {on.length > 0 && <span className="on">{on.map((n) => `C${n}`).join(' ')}</span>}
+                    </li>
+                  )
+                })}
+              </ul>}
+          <p className="hint small">Cameras: choose one from a screen's source menu.</p>
         </section>
+
+        <section className="panel tips">
+          <h2><Icon name="sun" size={14} /> Difficult light</h2>
+          <p className="hint">Use a screen's <Icon name="sun" size={12} /> button for glare, shade or dusk.
+            Presets and sliders change what the scanner reads, not only the view.</p>
+        </section>
+      </aside>
+
+      <main className={`wall${focused !== null ? ' has-focus' : ''}`}
+        style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`, gridTemplateRows: `repeat(${rows}, minmax(0, 1fr))` }}>
+        {shown.map((config, index) => (
+          <Screen key={config.id} index={index} config={config} videos={videos ?? []} cameras={cameras}
+            command={command} focused={focused === config.id}
+            onChange={onChange} onReport={onReport} onStart={onStart} onFocus={onFocus} />
+        ))}
       </main>
+
+      <aside className="side right" aria-label="Plates">
+        <div className="tabs" role="tablist">
+          <button role="tab" aria-selected={tab === 'plates'} onClick={() => setTab('plates')}>
+            Plates <span className="badge">{recent.length}</span>
+          </button>
+          <button role="tab" aria-selected={tab === 'review'} onClick={() => setTab('review')}>
+            Review <span className={`badge${unresolved.length ? ' alert' : ''}`}>{unresolved.length}</span>
+          </button>
+        </div>
+
+        {tab === 'plates' ? <>
+          <div className="toolbar">
+            <label className="search">
+              <Icon name="search" size={15} />
+              <input type="search" placeholder="Find a plate" value={search} aria-label="Find a plate"
+                onChange={(e) => setSearch(e.target.value)} />
+            </label>
+            <button onClick={() => downloadCsv(recent)} disabled={!recent.length} title="Download CSV">
+              <Icon name="download" size={15} /> CSV
+            </button>
+          </div>
+          {shownPlates.length === 0
+            ? <div className="empty">
+              <span className="plate ghost-plate">AB12 CDE</span>
+              <p>{query ? 'No plate matches.' : 'Plates appear here as they are read, from screens with Report on.'}</p>
+            </div>
+            : <ul className="feed">{shownPlates.map((vehicle) => <PlateRow key={vehicle.key} vehicle={vehicle} />)}</ul>}
+        </> : <>
+          <div className="toolbar">
+            <p className="hint">
+              {waiting > 0 ? `${waiting} snapshot${waiting > 1 ? 's' : ''} wait for their screen to stop.`
+                : 'Unread and low-confidence plates.'}
+            </p>
+            {(pending.length > 0 || checking) &&
+              <button className="primary" disabled={!!checking} onClick={verify}>
+                <Icon name="spark" size={14} /> {checking || 'Verify with AI'}
+              </button>}
+          </div>
+          {verifyError && <p role="alert" className="error">{verifyError}</p>}
+          {unresolved.length === 0
+            ? <div className="empty"><p>Nothing to review.</p></div>
+            : <ul className="feed">{unresolved.map(([id, item]) => (
+              <ReviewRow key={id} id={id} item={item} answer={answers[id]} recent={recent}
+                accept={(plate) => accept(id, item, plate)}
+                remove={() => setRemoved((old) => ({ ...old, [id]: true }))} />
+            ))}</ul>}
+        </>}
+      </aside>
     </div>
   )
 }

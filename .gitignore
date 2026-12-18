@@ -236,6 +236,24 @@ cache/
 *.gguf
 *.mp4
 *.avi
+*.mov
+*.mkv
+*.webm
+*.m4v
+
+# Source videos for the scanner (large; each machine adds its own)
+videos/
+
+# Frontend build output and local tooling
+frontend/dist/
+.vite/
+*.local
+
+# Editors, OS files and local Claude Code settings
+.idea/
+.DS_Store
+Thumbs.db
+.claude/settings.local.json
 
 # Scanner exports and local diagnostics
 /results.csv

@@ -2,8 +2,15 @@ import csv
 import string
 import easyocr
 
-# Initialize the OCR reader
-reader = easyocr.Reader(['en'], gpu=False)
+_reader = None
+
+
+def get_reader():
+    """EasyOCR, loaded on first use. Live scanning uses scripts/plate_ocr.py instead."""
+    global _reader
+    if _reader is None:
+        _reader = easyocr.Reader(['en'], gpu=False)
+    return _reader
 
 # Mapping dictionaries for character conversion
 dict_char_to_int = {'O': '0',
@@ -135,6 +142,7 @@ def read_license_plate(license_plate_crop, *, whole_line=False):
         tuple: Tuple containing the formatted license plate text and its confidence score.
     """
 
+    reader = get_reader()
     if whole_line:
         detections = reader.recognize(license_plate_crop, allowlist=string.ascii_uppercase + string.digits)
     else:

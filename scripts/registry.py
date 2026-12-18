@@ -9,6 +9,8 @@ WEAK_PLATE_DISTANCE = 3
 SAME_PLATE_WINDOW = 5.0
 # A single differing character is accepted for longer, e.g. a vehicle that left and came back.
 ONE_CHARACTER_WINDOW = 60.0
+# One reading this confident confirms a plate; otherwise it takes three readings.
+CONFIRM_SCORE = 0.9
 
 
 def plate_distance(a, b):
@@ -52,7 +54,7 @@ class Vehicle:
     @property
     def confirmed(self):
         """False while all we have is a stray weak reading, which is usually a misread."""
-        return self.reads >= 3 or max(self.best_scores.values()) >= 0.5
+        return self.reads >= 3 or max(self.best_scores.values()) >= CONFIRM_SCORE
 
     @property
     def type(self):

@@ -15,8 +15,11 @@ function label(ctx, text, x, y, size, background) {
   ctx.fillText(text, left + size * 0.4, top + height / 2)
 }
 
-/** Draw a video, or a canvas, with its detections. Boxes are [x1, y1, x2, y2] as fractions of the frame. */
-export function drawFrame(canvas, image, { vehicles, plates }, gray) {
+/**
+ * Draw a video, or a canvas, with its detections. Boxes are [x1, y1, x2, y2] as fractions of the frame.
+ * filter: a canvas filter for the picture, such as 'grayscale(1)'.
+ */
+export function drawFrame(canvas, image, { vehicles, plates }, filter = 'none') {
   const sourceWidth = image.videoWidth ?? image.width
   const sourceHeight = image.videoHeight ?? image.height
   const width = Math.min(sourceWidth, MAX_WIDTH)
@@ -27,7 +30,7 @@ export function drawFrame(canvas, image, { vehicles, plates }, gray) {
   }
   const ctx = canvas.getContext('2d')
   const unit = width / 1280
-  ctx.filter = gray ? 'grayscale(1)' : 'none'
+  ctx.filter = filter
   ctx.drawImage(image, 0, 0, width, height)
   ctx.filter = 'none'
 

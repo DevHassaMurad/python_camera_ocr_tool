@@ -12,13 +12,24 @@ import numpy as np
 from huggingface_hub import hf_hub_download
 from ultralytics import YOLO
 
-from scripts.preprocessing import prepare_for_ocr
+from scripts import plate_ocr
 from scripts.registry import VehicleRegistry
-from scripts.util import get_car, read_license_plate
+from scripts.util import get_car
 from sort.sort import Sort, iou_batch
 
 # COCO class IDs of the vehicles we care about
 VEHICLE_TYPES = {2: 'car', 3: 'motorcycle', 5: 'bus', 7: 'truck'}
+
+# Highway cameras see vehicles far away. At the detectors' usual 640 px a 4K frame shrinks 6x
+# and distant plates vanish, so vehicles are found at 1280 px...
+VEHICLE_SIZE = 1280
+# ...and plates are searched for inside each vehicle, cut from the full-resolution frame and
+# enlarged to this size. This finds plates the whole-frame search misses entirely.
+PLATE_SEARCH_SIZE = 320
+# Vehicles searched per frame, nearest first; the rest wait for the next frames.
+PLATE_SEARCHES_PER_FRAME = 10
+# Plates narrower than this (px, full resolution) are too blurred to read; skip them.
+MIN_PLATE_WIDTH = 24
 
 
 MODEL_DIR = Path(__file__).parent.parent / 'models'
@@ -52,28 +63,30 @@ class Models:
     def warm_up(self):
         """The first run is many times slower than the rest; get it over with."""
         blank = np.zeros((2160, 3840, 3), np.uint8)
+        car = np.zeros((300, 400, 3), np.uint8)
         with self.lock:
-            self.vehicles(blank, verbose=False)
+            self.vehicles(blank, imgsz=VEHICLE_SIZE, verbose=False)
             self.plates(blank, verbose=False)
-        sign = np.full((60, 260), 255, np.uint8)
-        cv2.putText(sign, 'AB12CDE', (10, 45), cv2.FONT_HERSHEY_SIMPLEX, 1.5, 0, 4)
-        read_license_plate(sign)
+            self.plates([car] * 2, imgsz=PLATE_SEARCH_SIZE, verbose=False)
+        plate_ocr.warm_up()
 
 
-def read_plate_crop(crop):
-    """Read a detected plate under varying exposure, for both cameras and videos."""
-    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
-    _, binary = cv2.threshold(gray, 64, 255, cv2.THRESH_BINARY)
-    if not 0.1 < binary.mean() / 255 < 0.97:
-        _, binary = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-    text, score = read_license_plate(binary)
-    if text is not None:
-        return text, score
+def pad_box(box, frame, x_margin=0.06, y_margin=0.12):
+    """A plate box grown a little, so OCR sees the edge characters whole; clipped to the frame."""
+    x1, y1, x2, y2 = box[:4]
+    w, h = x2 - x1, y2 - y1
+    height, width = frame.shape[:2]
+    return (max(0, int(x1 - w * x_margin)), max(0, int(y1 - h * y_margin)),
+            min(width, int(x2 + w * x_margin)), min(height, int(y2 + h * y_margin)))
 
-    # A dark border or glare can leave a plausible-looking mask with missing strokes.
-    # Estimate the cutoff per plate and read the entire line, even if EasyOCR's
-    # text detector would split the registration into separate words.
-    return read_license_plate(prepare_for_ocr(gray), whole_line=True)
+
+def merge_boxes(boxes, overlap=0.4):
+    """Drop duplicates of the same plate, found by both searches or in two overlapping vehicles."""
+    kept = []
+    for box in sorted(boxes, key=lambda b: -b[4]):
+        if not kept or iou_batch(np.array([box[:4]]), np.array([k[:4] for k in kept]))[0].max() < overlap:
+            kept.append(box)
+    return kept
 
 
 class Pipeline:
@@ -90,7 +103,9 @@ class Pipeline:
         self.models = models
         self.ocr_per_frame = ocr_per_frame
         # max_age: keep a track through a few missed detections instead of starting a new ID
-        self.tracker = Sort(max_age=10, min_hits=2)
+        # iou_threshold: low, since live scans are a fraction of a second apart and highway
+        # traffic moves far between them
+        self.tracker = Sort(max_age=10, min_hits=2, iou_threshold=0.15)
         self.registry = VehicleRegistry()
 
     def process(self, frame, now):
@@ -103,10 +118,11 @@ class Pipeline:
             tuple: (vehicles, plates), two lists of dicts describing this frame.
         """
         with self.models.lock:
-            # The two detectors are independent, so run them side by side
+            # The whole-frame plate search does not depend on the vehicles, so run it alongside
             plate_boxes = self.models.pool.submit(self._find_plate_boxes, frame)
             vehicles = self._track_vehicles(frame)
-            plates = self._assign_plates(plate_boxes.result(), vehicles)
+            searched = self._search_vehicles(frame, vehicles)
+            plates = self._assign_plates(merge_boxes(plate_boxes.result() + searched), vehicles)
             self._read_plates(frame, plates, now)
 
         for vehicle in vehicles.values():
@@ -119,9 +135,10 @@ class Pipeline:
 
     def _track_vehicles(self, frame):
         # agnostic_nms: without it one vehicle can be returned as both a car and a truck
-        boxes = self.models.vehicles(frame, classes=list(VEHICLE_TYPES), agnostic_nms=True,
-                                     iou=0.6, verbose=False)[0].boxes
+        boxes = self.models.vehicles(frame, imgsz=VEHICLE_SIZE, classes=list(VEHICLE_TYPES),
+                                     agnostic_nms=True, iou=0.6, verbose=False)[0].boxes
         detections = boxes.data.cpu().numpy().reshape(-1, 6)
+        self.detections = detections
         # SORT must be updated exactly once per frame, even with no detections
         tracks = self.tracker.update(detections[:, :5])
 
@@ -138,6 +155,31 @@ class Pipeline:
 
     def _find_plate_boxes(self, frame):
         return self.models.plates(frame, verbose=False)[0].boxes.data.tolist()
+
+    def _search_vehicles(self, frame, vehicles):
+        """Look for plates inside vehicles, cut from the full-resolution frame and enlarged.
+
+        Uses this frame's detections rather than the tracks: at a few scans a second, fast
+        highway traffic moves too far between scans for SORT to confirm a track in time.
+        """
+        settled = [v['box'] for v in vehicles.values()
+                   if self.registry.get(v['track_id']) and self.registry.get(v['track_id']).settled]
+        # A plate is at most about a third of its vehicle's width
+        candidates = [d[:4] for d in self.detections if d[2] - d[0] >= 2.5 * MIN_PLATE_WIDTH]
+        if settled and candidates:
+            done = iou_batch(np.array(candidates), np.array(settled)).max(axis=1) > 0.5
+            candidates = [box for box, skip in zip(candidates, done) if not skip]
+        # Nearest (largest) first: their plates are the most legible
+        candidates = sorted(candidates, key=lambda b: b[0] - b[2])[:PLATE_SEARCHES_PER_FRAME]
+        if not candidates:
+            return []
+        areas = [pad_box(box, frame, 0.08, 0.08) for box in candidates]
+        crops = [frame[y1:y2, x1:x2] for x1, y1, x2, y2 in areas]
+        found = []
+        for (x1, y1, _, _), result in zip(areas, self.models.plates(crops, imgsz=PLATE_SEARCH_SIZE, verbose=False)):
+            for px1, py1, px2, py2, score, class_id in result.boxes.data.tolist():
+                found.append([px1 + x1, py1 + y1, px2 + x1, py2 + y1, score, class_id])
+        return found
 
     def _assign_plates(self, boxes, vehicles):
         tracks = [[*v['box'], v['track_id']] for v in vehicles.values()]
@@ -174,12 +216,12 @@ class Pipeline:
             queue.sort(key=lambda p: (reads(p), -(p['box'][2] - p['box'][0])))
             queue = queue[:self.ocr_per_frame]
 
-        def read(plate):
-            x1, y1, x2, y2 = (max(0, int(v)) for v in plate['box'])
-            crop = frame[y1:y2, x1:x2]
-            return (crop, *read_plate_crop(crop)) if crop.size else (None, None, None)
-
-        for plate, (crop, text, score) in zip(queue, self.models.pool.map(read, queue)):
+        queue = [p for p in queue if p['box'][2] - p['box'][0] >= MIN_PLATE_WIDTH]
+        crops = []
+        for plate in queue:
+            x1, y1, x2, y2 = pad_box(plate['box'], frame)
+            crops.append(frame[y1:y2, x1:x2])
+        for plate, crop, (text, score) in zip(queue, crops, plate_ocr.read_plates(crops)):
             if text is None:
                 continue
             plate['text'], plate['text_score'] = text, float(score)
