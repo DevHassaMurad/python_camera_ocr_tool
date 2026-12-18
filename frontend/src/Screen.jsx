@@ -128,7 +128,7 @@ export default function Screen({ index, config, videos, cameras, command, focuse
   const hint = !canStart ? 'Choose a video for this screen' : hasPicture ? 'Click to scan again' : 'Click to start'
 
   return (
-    <article className={`screen ${status}${focused ? ' is-focused' : ''}`} aria-label={label}>
+    <article className={`screen ${status}${focused ? ' is-focused' : ''}`} aria-label={label} style={{ '--i': index }}>
       <div className="screen-stage" role="button" tabIndex={0} onClick={clickStage}
         onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), clickStage())}
         title={live ? (status === 'running' ? 'Click to pause' : 'Click to resume') : busy ? '' : hint}>
@@ -214,7 +214,7 @@ export default function Screen({ index, config, videos, cameras, command, focuse
           {hasPicture && progress.duration > 0 && <span className="dim"> / {clock(progress.duration)}</span>}
           {status === 'running' && <span className="dim"> · {progress.fps.toFixed(1)} fps</span>}
         </span>
-        <span className="count" title="Plates read on this screen">{plates}</span>
+        <span className="count" key={plates} title="Plates read on this screen">{plates}</span>
       </div>
     </article>
   )

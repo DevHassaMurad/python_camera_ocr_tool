@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { api } from './api.js'
 import { drawFrame } from './drawFrame.js'
 
 const CAMERA_WIDTH = 1280
@@ -156,6 +157,10 @@ export function useScanner(canvasRef, { speed, gray, adjust, filter }) {
     }
     if (!active()) return
 
+    // The scanner checks the sign-in once, when it connects: make sure it is current
+    await api('/api/auth/me')
+    if (!active()) return
+
     const scheme = location.protocol === 'https:' ? 'wss' : 'ws'
     const query = source === 'camera' ? '' : `?video=${encodeURIComponent(videoName)}`
     const socket = new WebSocket(`${scheme}://${location.host}/ws${query}`)
@@ -290,7 +295,8 @@ export function useScanner(canvasRef, { speed, gray, adjust, filter }) {
       me.pump()
     }
 
-    socket.onclose = () => fail('Lost the connection to the scanner. Check that server.py is running, then start again.')
+    socket.onclose = ({ code }) => fail(code === 4401 ? 'Your sign-in expired. Sign in again, then start this screen.'
+      : 'Lost the connection to the scanner. Check that server.py is running, then start again.')
   }, [applyChanges, canvasRef, close])
 
   const setPaused = useCallback((paused) => {

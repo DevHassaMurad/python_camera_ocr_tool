@@ -255,6 +255,13 @@ frontend/dist/
 Thumbs.db
 .claude/settings.local.json
 
+# Secrets: database password and token signing key
+.jwt_secret
+
+# Bundled MySQL: program, data, log and passwords stay on this PC; only its settings are shared
+database/*
+!database/my.ini
+
 # Scanner exports and local diagnostics
 exports/
 /results.csv

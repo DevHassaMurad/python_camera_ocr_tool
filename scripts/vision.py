@@ -1,4 +1,4 @@
-"""Independent, local plate transcription for manual review."""
+﻿"""Independent, local plate transcription for manual review."""
 import base64
 from http.client import HTTPConnection
 import json
@@ -8,13 +8,14 @@ import re
 
 import cv2
 
+from scripts import plate_formats
 from scripts.preprocessing import prepare_for_ocr
 from scripts.llama_vision import LocalVision
 
 LOCAL = LocalVision()
 MODEL = os.getenv('PLATE_VISION_MODEL', 'lfm3' if LOCAL.exe and LOCAL.files else 'qwen3-vl:2b')
-PROMPT = ('Transcribe this UK number plate. Output only two letters, two digits and '
-          'three letters, without spaces. If unclear output UNKNOWN. Do not guess.')
+GENERIC_PROMPT = ('Transcribe this number plate. Output only its letters and digits, without spaces. '
+                  'If unclear output UNKNOWN. Do not guess.')
 
 
 def transcribe(crop):
@@ -22,7 +23,7 @@ def transcribe(crop):
     gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
     if MODEL == 'lfm3':
         try:
-            return normalize(LOCAL.read(gray, PROMPT))
+            return normalize(LOCAL.read(gray, prompt()))
         except (OSError, RuntimeError, ValueError, KeyError, IndexError) as exc:
             logging.warning('Local llama.cpp unavailable, trying Ollama: %s', exc)
     return ollama_read(gray, 'qwen3-vl:2b' if MODEL == 'lfm3' else MODEL)
@@ -42,7 +43,7 @@ def ollama_read(gray, model):
         'options': {'temperature': 0, 'num_predict': 2600, 'num_ctx': 4096, 'num_gpu': 99},
         'messages': [{
             'role': 'user',
-            'content': PROMPT,
+            'content': prompt(),
             'images': [base64.b64encode(png).decode('ascii')],
         }],
     }
@@ -76,10 +77,21 @@ def ollama_read(gray, model):
     return normalize(answer)
 
 
+def prompt():
+    """The question for the vision model, for the plate formats chosen in Settings."""
+    settings = plate_formats.active()
+    if not settings['templates']:
+        return GENERIC_PROMPT
+    shown = ' or '.join(settings['templates'])
+    return (f'Transcribe this number plate. Its format is {shown}, where A is a letter and 9 a digit. '
+            'Output only the letters and digits, without spaces. If unclear output UNKNOWN. Do not guess.')
+
+
 def normalize(answer):
     if not isinstance(answer, str):
         return 'unreadable'
     text = ''.join(answer.upper().split())
-    # Only positions 3 and 4 are digits in the supported UK format.
-    text = text[:2] + text[2:4].replace('O', '0') + text[4:]
-    return text if re.fullmatch('[A-Z]{2}[0-9]{2}[A-Z]{3}', text) else 'unreadable'
+    # A whole answer must be a plate: no extra words, and only O for 0 is corrected
+    if not re.fullmatch(r'[A-Z0-9-]+', text):
+        return 'unreadable'
+    return plate_formats.match(text, strict=True) or 'unreadable'

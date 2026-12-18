@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { NEUTRAL } from './adjust.js'
+import { api } from './api.js'
 import { downloadCsv, saveCsv, stamp } from './downloadCsv.js'
 import Icon from './icons.jsx'
 import Screen, { camLabel, clock } from './Screen.jsx'
+import { compact, describe, display, example, isValid } from './plateFormat.js'
 import { countdown, hhmm, loadShifts, nextEnd, storeShifts } from './shifts.js'
 
 const MAX_SCREENS = 16
@@ -10,7 +12,6 @@ const PRESETS = [1, 2, 4, 6, 9, 12, 16]
 const STORAGE = 'plate-scanner-layout'
 const REVIEW_BELOW = 0.85 // readings less confident than this are offered for review
 
-const spaced = (plate) => `${plate.slice(0, 4)} ${plate.slice(4)}`
 const screenOf = (key) => key.split(':')[0]
 
 const blank = (id) => ({ id, source: 'video', video: '', deviceId: '', gray: false, report: true, speed: 0.5, adjust: NEUTRAL })
@@ -51,7 +52,7 @@ function useVideos() {
   useEffect(() => {
     let timer
     let stopped = false
-    const load = () => fetch('/api/videos')
+    const load = () => api('/api/videos')
       .then((response) => response.json())
       .then((list) => {
         if (stopped) return
@@ -88,13 +89,13 @@ function Confidence({ score, reviewed }) {
   )
 }
 
-function PlateRow({ vehicle }) {
+function PlateRow({ vehicle, plates }) {
   return (
     <li className="card">
       <img src={vehicle.crop} alt="" />
       <div className="card-body">
         <div className="card-top">
-          <span className="plate">{spaced(vehicle.plate)}</span>
+          <span className="plate">{display(vehicle.plate, plates)}</span>
           <Confidence score={vehicle.score} reviewed={vehicle.reviewed} />
         </div>
         <p className="meta">
@@ -108,17 +109,26 @@ function PlateRow({ vehicle }) {
   )
 }
 
-function ReviewRow({ id, item, answer, recent, accept, remove }) {
+function ReviewRow({ id, item, answer, recent, plates, accept: acceptNow, remove: removeNow }) {
   const [edit, setEdit] = useState(null)
+  // Slide the card out before it leaves the list
+  const [leaving, setLeaving] = useState(false)
+  const leave = (done) => {
+    if (leaving) return
+    setLeaving(true)
+    setTimeout(done, 220)
+  }
+  const accept = (plate) => leave(() => acceptNow(plate))
+  const remove = () => leave(removeNow)
   const reading = item.plate || answer
-  const value = (edit ?? reading ?? '').toUpperCase().replace(/\s/g, '')
-  const valid = /^[A-Z]{2}[0-9]{2}[A-Z]{3}$/.test(value)
+  const value = compact(edit ?? reading ?? '') // stored without spaces or dashes
+  const valid = isValid(value, plates)
   // Only the same screen: two cameras may well see the same vehicle
   const duplicate = recent.some((v) => v.key !== id && screenOf(v.key) === screenOf(id) && v.plate === value)
-  const problem = !valid ? 'Use the UK format, e.g. AB12 CDE' : duplicate ? 'Already recorded on this screen' : ''
+  const problem = !valid ? `Use ${describe(plates)}` : duplicate ? 'Already recorded on this screen' : ''
   const save = () => !problem && accept(value)
   return (
-    <li className="card review">
+    <li className={`card review${leaving ? ' leaving' : ''}`}>
       <button className="card-delete ghost icon" onClick={remove} title="Remove from review" aria-label="Remove from review">
         <Icon name="close" size={13} />
       </button>
@@ -127,18 +137,18 @@ function ReviewRow({ id, item, answer, recent, accept, remove }) {
       </a>
       <div className="card-body">
         <div className="card-top">
-          {reading ? <span className="plate">{spaced(reading)}</span> : <span className="plate unknown">? ? ? ?</span>}
+          {reading ? <span className="plate">{display(reading, plates)}</span> : <span className="plate unknown">? ? ? ?</span>}
           {item.plate && <Confidence score={item.score} />}
         </div>
         <p className="meta">
           <span className="chip" title={item.feed}>{camLabel(Number(screenOf(id)))}</span>
           <span>{clock(item.time)}</span>
           {answer === null && <span className="warn">AI: no valid plate</span>}
-          {answer && <span className="ok">{answer === item.plate ? 'AI agrees' : `AI: ${spaced(answer)}`}</span>}
+          {answer && <span className="ok">{answer === item.plate ? 'AI agrees' : `AI: ${display(answer, plates)}`}</span>}
           {duplicate && <span className="warn">Already recorded</span>}
         </p>
         {edit !== null && <>
-          <input autoFocus aria-label="Correct plate" placeholder="AB12 CDE" value={edit} maxLength={8}
+          <input autoFocus aria-label="Correct plate" placeholder={plates.templates[0] ? example(plates.templates[0]) : 'Plate'} value={edit} maxLength={16}
             onChange={(e) => setEdit(e.target.value.toUpperCase())}
             onKeyDown={(e) => { if (e.key === 'Enter') save(); if (e.key === 'Escape') { e.stopPropagation(); setEdit(null) } }} />
           {edit.trim() && problem && <span className="field-hint">{problem}</span>}
@@ -214,22 +224,59 @@ function ShiftPanel({ shifts, setShifts, now, plates, saving, lastSave, error, e
         <Icon name="download" size={14} /> {saving ? 'Saving…' : 'End shift now'}
       </button>
       {error && <p className="error inline" role="alert">{error}</p>}
-      {lastSave && <p className="hint small saved" title={lastSave.file}>
+      {lastSave && <p className="hint small saved" key={lastSave.file} title={lastSave.file}>
         Saved {lastSave.count} plate{lastSave.count === 1 ? '' : 's'} at {hhmm(lastSave.at)}<br />{lastSave.file}</p>}
     </section>
   )
 }
 
-function Stat({ label, value, tone }) {
+/** Signed-in user in the topbar: Settings and Sign out. */
+function UserMenu({ user, onSignOut, onOpenSettings }) {
+  const [open, setOpen] = useState(false)
+  const ref = useRef(null)
+  useEffect(() => {
+    if (!open) return
+    const close = (e) => !ref.current?.contains(e.target) && setOpen(false)
+    const onKey = (e) => e.key === 'Escape' && setOpen(false)
+    addEventListener('pointerdown', close)
+    addEventListener('keydown', onKey)
+    return () => {
+      removeEventListener('pointerdown', close)
+      removeEventListener('keydown', onKey)
+    }
+  }, [open])
+  return (
+    <div className="user-menu" ref={ref}>
+      <button className="ghost icon" onClick={onOpenSettings} title="Settings" aria-label="Settings"><Icon name="settings" /></button>
+      <button className="user-chip" onClick={() => setOpen(!open)} aria-expanded={open} aria-haspopup="menu">
+        <span className="avatar" aria-hidden="true">{user.username[0].toUpperCase()}</span>
+        <span className="user-name">{user.username}</span>
+      </button>
+      {open && (
+        <div className="menu" role="menu">
+          <div className="menu-head">
+            <strong>{user.username}</strong>
+            <span className={`role ${user.role}`}>{user.role}</span>
+          </div>
+          <button role="menuitem" onClick={() => { setOpen(false); onOpenSettings() }}><Icon name="settings" size={15} /> Settings</button>
+          <button role="menuitem" onClick={onSignOut}><Icon name="logout" size={15} /> Sign out</button>
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** A topbar figure; bump: a key that changes with the figure, to replay its change animation. */
+function Stat({ label, value, tone, bump = value }) {
   return (
     <div className={`stat${tone ? ` ${tone}` : ''}`}>
-      <span className="stat-value">{value}</span>
+      <span className="stat-value" key={bump}>{value}</span>
       <span className="stat-label">{label}</span>
     </div>
   )
 }
 
-export default function App() {
+export default function App({ user, plates: formats, onSignOut, onOpenSettings }) {
   const [layout, setLayout] = useState(loadLayout)
   const { count, configs } = layout
   const videos = useVideos()
@@ -355,7 +402,7 @@ export default function App() {
       for (const [index, [id, item]] of pending.entries()) {
         setChecking(`Checking ${index + 1} of ${pending.length}…`)
         const body = await (await fetch(item.crop)).blob()
-        const response = await fetch('/api/verify', { method: 'POST', body })
+        const response = await api('/api/verify', { method: 'POST', body, headers: { 'content-type': 'image/jpeg' } })
         if (!response.ok) throw new Error()
         const { plate } = await response.json()
         setAnswers((old) => ({ ...old, [id]: plate }))
@@ -433,10 +480,11 @@ export default function App() {
           </div>
         </div>
         <div className="stats-bar">
-          <Stat label="Screens live" value={<>{running}<span className="dim">/{count}</span></>} tone={running ? 'live' : ''} />
+          <Stat label="Screens live" value={<>{running}<span className="dim">/{count}</span></>} bump={`${running}/${count}`}
+            tone={running ? 'live' : ''} />
           <Stat label="Plates read" value={recent.length} />
           <Stat label="To review" value={unresolved.length + waiting} tone={unresolved.length ? 'warn' : ''} />
-          <Stat label="Scans / s" value={scanRate.toFixed(1)} />
+          <Stat label="Scans / s" value={scanRate.toFixed(1)} bump="steady" />
         </div>
         <time className="clock" dateTime={now.toISOString()}>
           {now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
@@ -444,6 +492,7 @@ export default function App() {
         </time>
         <button className="ghost icon" onClick={() => setRightOpen(!rightOpen)}
           title={rightOpen ? 'Hide plates' : 'Show plates'} aria-label="Toggle plates"><Icon name="panelRight" /></button>
+        <UserMenu user={user} onSignOut={onSignOut} onOpenSettings={onOpenSettings} />
       </header>
 
       <aside className="side left" aria-label="Controls">
@@ -519,13 +568,14 @@ export default function App() {
       <aside className="side right" aria-label="Plates">
         <div className="tabs" role="tablist">
           <button role="tab" aria-selected={tab === 'plates'} onClick={() => setTab('plates')}>
-            Plates <span className="badge">{recent.length}</span>
+            Plates <span className="badge" key={recent.length}>{recent.length}</span>
           </button>
           <button role="tab" aria-selected={tab === 'review'} onClick={() => setTab('review')}>
-            Review <span className={`badge${unresolved.length ? ' alert' : ''}`}>{unresolved.length}</span>
+            Review <span key={unresolved.length} className={`badge${unresolved.length ? ' alert' : ''}`}>{unresolved.length}</span>
           </button>
         </div>
 
+        <div className="tab-pane" key={tab}>
         {tab === 'plates' ? <>
           <div className="toolbar">
             <label className="search">
@@ -542,7 +592,7 @@ export default function App() {
               <span className="plate ghost-plate">AB12 CDE</span>
               <p>{query ? 'No plate matches.' : 'Plates appear here as they are read, from screens with Report on.'}</p>
             </div>
-            : <ul className="feed">{shownPlates.map((vehicle) => <PlateRow key={vehicle.key} vehicle={vehicle} />)}</ul>}
+            : <ul className="feed">{shownPlates.map((vehicle) => <PlateRow key={vehicle.key} vehicle={vehicle} plates={formats} />)}</ul>}
         </> : <>
           <div className="toolbar">
             <p className="hint">
@@ -558,11 +608,12 @@ export default function App() {
           {unresolved.length === 0
             ? <div className="empty"><p>Nothing to review.</p></div>
             : <ul className="feed">{unresolved.map(([id, item]) => (
-              <ReviewRow key={id} id={id} item={item} answer={answers[id]} recent={recent}
+              <ReviewRow key={id} id={id} item={item} answer={answers[id]} recent={recent} plates={formats}
                 accept={(plate) => accept(id, item, plate)}
                 remove={() => setRemoved((old) => ({ ...old, [id]: true }))} />
             ))}</ul>}
         </>}
+        </div>
       </aside>
     </div>
   )

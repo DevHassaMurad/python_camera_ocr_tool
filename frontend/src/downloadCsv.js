@@ -1,3 +1,5 @@
+import { api } from './api.js'
+
 const pad = (n) => String(n).padStart(2, '0')
 
 /** Local date and time, e.g. 2026-12-18 14:05:09; for file names, with dashes only. */
@@ -46,7 +48,7 @@ export function downloadCsv(vehicles, name = `plates-${stamp(new Date(), true)}.
 
 /** Save the vehicles as a CSV file in the server's exports/ folder. Returns the saved path. */
 export async function saveCsv(vehicles, name) {
-  const response = await fetch(`/api/exports?name=${encodeURIComponent(name)}`, {
+  const response = await api(`/api/exports?name=${encodeURIComponent(name)}`, {
     method: 'POST', headers: { 'content-type': 'text/csv' }, body: plateCsv(vehicles),
   })
   if (!response.ok) throw new Error(`The server could not save ${name} (${response.status}).`)

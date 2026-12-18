@@ -8,7 +8,7 @@ import threading
 import cv2
 import numpy as np
 
-from scripts.util import format_license, license_complies_format
+from scripts import plate_formats
 
 MODEL = 'cct-xs-v2-global-model'
 # Mean character confidence. Below this, readings of far plates are mostly guesses.
@@ -32,7 +32,7 @@ def read_plates(crops):
     """Read BGR plate crops in one batch.
 
     Returns:
-        list: (text, score) per crop; (None, None) when it is not a confident UK registration.
+        list: (text, score) per crop; (None, None) when it is not a confident reading in a chosen plate format.
     """
     if not crops:
         return []
@@ -41,10 +41,8 @@ def read_plates(crops):
     for prediction in predictions:
         text = prediction.plate.upper().replace('_', '').replace(' ', '')
         score = float(np.mean(prediction.char_probs)) if text and prediction.char_probs is not None else 0.0
-        if score >= MIN_SCORE and license_complies_format(text):
-            results.append((format_license(text), score))
-        else:
-            results.append((None, None))
+        plate = plate_formats.match(text) if score >= MIN_SCORE else None
+        results.append((plate, score) if plate else (None, None))
     return results
 
 

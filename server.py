@@ -10,11 +10,15 @@ from pathlib import Path
 import cv2
 import numpy as np
 import uvicorn
-from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy.exc import SQLAlchemyError
 
+from scripts import config, local_mysql
 from scripts.adjust import Adjuster
+from scripts.auth import Auth
+from scripts.db import Database
 from scripts.pipeline import Models, Pipeline
 from scripts.preview import make_preview
 from scripts.vision import transcribe
@@ -28,10 +32,40 @@ EXPORT_DIR = ROOT / 'exports'
 VIDEO_TYPES = {'.mp4', '.mov', '.mkv', '.avi', '.m4v', '.webm'}
 FRONTEND = ROOT / 'frontend' / 'dist'
 # Browsers let any website open a WebSocket to localhost, so check who is asking
-ALLOWED_ORIGINS = {f'http://{host}:{port}' for host in ('localhost', '127.0.0.1') for port in (8000, 5173)}
+ALLOWED_ORIGINS = ({f'http://{host}:{port}' for host in ('localhost', '127.0.0.1', config.HOST)
+                    for port in (config.PORT, 5173)} | config.EXTRA_ORIGINS)
+
+if not config.DATABASE_URL:
+    raise SystemExit('Set DATABASE_URL in .env, e.g. mysql+pymysql://plates:password@localhost:3306/plate_scanner\n'
+                     'Copy .env.example to .env to start.')
 
 app = FastAPI()
+database = Database(config.DATABASE_URL)
+auth = Auth(database, config.JWT_SECRET, ALLOWED_ORIGINS, config.ACCESS_MINUTES, config.REFRESH_DAYS,
+            config.COOKIE_SECURE)
+auth.install(app)
+signed_in = Depends(auth.current_user)
+changes = Depends(auth.check_origin)
 models = Models()
+
+
+def connect_database():
+    """Create the tables and load the settings, retrying until MySQL answers. Meanwhile the API says so."""
+    if local_mysql.manages(config.DATABASE_URL):
+        try:
+            local_mysql.start()
+        except RuntimeError as exc:
+            print(exc, flush=True)
+    while True:
+        try:
+            database.create_tables()
+            auth.load_plate_settings()
+            print('Database ready.', flush=True)
+            return
+        except SQLAlchemyError as exc:
+            print(f"Can't reach the database ({type(exc).__name__}: {str(exc).splitlines()[0][:200]}). "
+                  'Retrying in 10 s; check DATABASE_URL in .env.', flush=True)
+            time.sleep(10)
 
 
 def list_videos():
@@ -163,7 +197,14 @@ async def scanner(ws: WebSocket, video: str | None = None):
     if ws.headers.get('origin') not in ALLOWED_ORIGINS | {None} or (video is not None and video not in videos):
         await ws.close(code=1008)
         return
+    try:
+        user = await asyncio.to_thread(auth.websocket_user, ws)
+    except SQLAlchemyError:
+        user = None
     await ws.accept()
+    if user is None:
+        await ws.close(code=4401, reason='Sign in first.')  # the page refreshes its sign-in and retries
+        return
     session = Session(videos[video]) if video else Session()
     try:
         while True:
@@ -195,10 +236,8 @@ async def scanner(ws: WebSocket, video: str | None = None):
 vision_lock = asyncio.Lock()
 
 
-@app.post('/api/verify')
+@app.post('/api/verify', dependencies=[signed_in, changes])
 async def verify(request: Request):
-    if request.headers.get('origin') not in ALLOWED_ORIGINS | {None}:
-        raise HTTPException(403)
     if request.headers.get('content-type') != 'image/jpeg':
         raise HTTPException(415)
     data = bytearray()
@@ -223,11 +262,9 @@ EXPORT_NAME = re.compile(r'[A-Za-z0-9_-]{1,100}\.csv')
 MAX_EXPORT = 50_000_000
 
 
-@app.post('/api/exports')
+@app.post('/api/exports', dependencies=[signed_in, changes])
 async def save_export(request: Request, name: str):
     """Save a CSV report (a shift's plates) in exports/. Never overwrites: a taken name gets a number."""
-    if request.headers.get('origin') not in ALLOWED_ORIGINS | {None}:
-        raise HTTPException(403)
     if not EXPORT_NAME.fullmatch(name):
         raise HTTPException(400, 'Bad file name')
     data = bytearray()
@@ -246,13 +283,13 @@ async def save_export(request: Request, name: str):
     return {'file': target.relative_to(ROOT).as_posix()}
 
 
-@app.get('/api/videos')
+@app.get('/api/videos', dependencies=[signed_in])
 def videos():
     """The videos to choose from. ready: its small playback copy exists."""
     return [{'name': name, 'ready': preview_path(path).exists()} for name, path in list_videos().items()]
 
 
-@app.get('/video/{name}')
+@app.get('/video/{name}', dependencies=[signed_in])
 def video_file(name: str):
     path = list_videos().get(name)
     if path is None:
@@ -265,7 +302,8 @@ if FRONTEND.is_dir():
     app.mount('/', StaticFiles(directory=FRONTEND, html=True))
 
 if __name__ == '__main__':
+    threading.Thread(target=connect_database, daemon=True).start()
     models.warm_up()
     # Scanning works meanwhile: it always reads the original
     threading.Thread(target=prepare_previews, daemon=True).start()
-    uvicorn.run(app, host='127.0.0.1', port=8000)
+    uvicorn.run(app, host=config.HOST, port=config.PORT)

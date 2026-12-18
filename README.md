@@ -1,6 +1,7 @@
 # python_camera_ocr_tool
 
-Detects vehicles, tracks them and reads their number plates (UK format, `AB12 CDE`).
+Detects vehicles, tracks them and reads their number plates, in the formats you choose (UK
+`AB12 CDE`, Pakistan `LEA-1234`, India, UAE, and others, or your own).
 
 ## Setup
 
@@ -32,6 +33,52 @@ npm install
 npm run build
 cd ..
 ```
+
+### Database and sign-in
+
+Accounts and settings are kept in MySQL (5.7 or 8). Create a database and a user for the scanner:
+
+```sql
+CREATE DATABASE plate_scanner CHARACTER SET utf8mb4;
+CREATE USER 'plates'@'localhost' IDENTIFIED BY 'choose-a-password';
+GRANT ALL PRIVILEGES ON plate_scanner.* TO 'plates'@'localhost';
+```
+
+Copy `.env.example` to `.env` and set `DATABASE_URL`, e.g.
+`mysql+pymysql://plates:choose-a-password@localhost:3306/plate_scanner`. The tables are created on
+the first start. If MySQL can't be reached, the server keeps retrying every 10 seconds and the page
+explains what's wrong.
+
+On the first visit, **onboarding** asks for the administrator account and the number plate
+formats. After that everyone signs in. Administrators can change the formats and manage users
+under **Settings** (the gear at the top right); operators can scan, review, export and change
+their own password.
+
+How sign-in works:
+
+- The password is hashed with Argon2. Five failed attempts lock that name for 15 minutes.
+- Signing in sets two httpOnly, SameSite=Strict cookies. One is a JWT access token
+  (`ACCESS_TOKEN_MINUTES`, 30 by default). The other is a refresh token (`REFRESH_TOKEN_DAYS`, 7),
+  stored in the database only as a hash. The page renews the access token every 10 minutes while
+  it's open.
+- Each refresh replaces the refresh token. If an old one is presented again (a stolen copy), all of
+  that user's sessions end.
+- Changing a password or role, or deleting a user, signs them out everywhere at once.
+- Every API call, video and scanner connection needs a signed-in user. Changes also need the page's
+  own `Origin` header.
+- The JWT signing key is `JWT_SECRET` in `.env`; without one, a key is made on the first start
+  and kept in `.jwt_secret`. Keep `.env` and `.jwt_secret` private; both are git-ignored.
+- To open the scanner to other computers, set `HOST=0.0.0.0` and serve it over HTTPS, for
+  example behind a reverse proxy. Then set `COOKIE_SECURE=true` and `ALLOWED_ORIGINS`.
+
+### Number plate formats
+
+A format is a template: `A` is a letter, `9` a digit and `?` either. Spaces and dashes only change
+how the plate is shown, e.g. `AA99 AAA` (UK) or `AAA-9999` (Pakistan). Readings are corrected
+position by position (`0`→`O` where a letter belongs, `S`→`5` where a digit belongs). Readings
+that fit no format are ignored, unless **Also accept plates in other formats** is on. The live
+OCR, the vehicle records, the AI verification prompt and the manual review all use the chosen
+formats.
 
 ## Live scanner UI
 

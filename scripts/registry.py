@@ -1,7 +1,7 @@
 """Keeps one record per physical vehicle, however many track IDs or OCR misreads it produces."""
 from collections import Counter
 
-# Every plate has 7 characters (see util.py). Readings this close are treated as misreads of one plate...
+# Readings this close are treated as misreads of one plate...
 SAME_PLATE_DISTANCE = 2
 # ...and this close while one side is still unconfirmed...
 WEAK_PLATE_DISTANCE = 3
@@ -14,8 +14,8 @@ CONFIRM_SCORE = 0.9
 
 
 def plate_distance(a, b):
-    """Number of differing characters."""
-    return sum(x != y for x, y in zip(a, b))
+    """Number of differing characters; formats can differ in length, and each extra one counts."""
+    return sum(x != y for x, y in zip(a, b)) + abs(len(a) - len(b))
 
 
 def same_plate(distance, gap, confirmed):
@@ -39,10 +39,18 @@ class Vehicle:
 
     @property
     def text(self):
-        """Vote on each character separately, so different misreads cancel each other out."""
-        length = len(next(iter(self.readings)))
+        """Vote on each character separately, so different misreads cancel each other out.
+
+        Readings of another length (another format) first vote on the length.
+        """
+        lengths = Counter()
+        for text, score in self.readings.items():
+            lengths[len(text)] += score
+        length = lengths.most_common(1)[0][0]
         votes = [Counter() for _ in range(length)]
         for text, score in self.readings.items():
+            if len(text) != length:
+                continue
             for position, character in zip(votes, text):
                 position[character] += score
         return ''.join(position.most_common(1)[0][0] for position in votes)
