@@ -58,6 +58,18 @@ Each screen's ☀ button opens picture adjustments: brightness, contrast, shadow
 frames the scanner reads, not only the view. Leave a screen on **Normal** unless its light needs help:
 a preset for the wrong light lowers accuracy.
 
+### Shifts and automatic CSV reports
+
+For cameras that run all day, the **Shift** panel saves a report at each shift end. Set the end times
+(06:00, 14:00 and 22:00 by default) and keep **Auto-save** on. At each end time the plates read during
+the shift, from screens with Report on, are saved as `exports/shift_<start>_to_<end>.csv`. The list
+then starts empty for the next shift. **At shift end** chooses whether scanning carries on (the camera
+keeps running) or every screen stops. **End shift now** does the same immediately.
+
+Camera rows include the date and time each vehicle was first and last seen. The page does the
+scheduling, so keep it open. In a background tab the check runs about once a minute. Exclude
+`localhost` from the browser's memory saver, so the tab isn't put to sleep.
+
 ### How distant plates are read
 
 Highway cameras see plates only 50–100 px wide in a 4K frame. The scanner:

@@ -77,7 +77,7 @@ export default function Screen({ index, config, videos, cameras, command, focuse
   const filter = useMemo(() => canvasFilter(config.id, adjust, config.gray), [config.id, adjust, config.gray])
   useEffect(() => () => document.getElementById(`adjust-${config.id}`)?.remove(), [config.id])
 
-  const { status, error, vehicles, captures, progress, start, stop, setPaused } =
+  const { status, error, vehicles, captures, progress, startedAt, start, stop, setPaused, reset } =
     useScanner(canvasRef, { speed: config.speed, gray: config.gray, adjust, filter })
   const live = status === 'running' || status === 'paused'
   const busy = live || status === 'connecting'
@@ -89,8 +89,8 @@ export default function Screen({ index, config, videos, cameras, command, focuse
   const fps = status === 'running' ? progress.fps : 0
 
   useEffect(() => {
-    onReport(config.id, { vehicles, captures, busy, screen: label, feed, fps })
-  }, [onReport, config.id, vehicles, captures, busy, label, feed, fps])
+    onReport(config.id, { vehicles, captures, busy, screen: label, feed, fps, startedAt })
+  }, [onReport, config.id, vehicles, captures, busy, label, feed, fps, startedAt])
   useEffect(() => () => onReport(config.id, null), [onReport, config.id])
 
   function begin() {
@@ -99,13 +99,18 @@ export default function Screen({ index, config, videos, cameras, command, focuse
     start({ source: config.source, deviceId: config.deviceId, videoName: config.video })
   }
 
-  // Start all / Stop all from the side panel
+  // Commands for all screens from the side panel and the shift schedule
   const seen = useRef(command.n)
   useEffect(() => {
     if (command.n === seen.current) return
     seen.current = command.n
     if (command.action === 'start') begin()
-    else if (busy) stop()
+    else if (command.action === 'stop') busy && stop()
+    else if (command.action === 'new-shift') reset() // keeps scanning
+    else if (command.action === 'end-shift') {
+      if (busy) stop()
+      reset()
+    }
   }, [command]) // eslint-disable-line react-hooks/exhaustive-deps
 
   function clickStage() {

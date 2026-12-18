@@ -2,6 +2,7 @@
 import asyncio
 import base64
 import json
+import re
 import threading
 import time
 from pathlib import Path
@@ -23,6 +24,7 @@ ROOT = Path(__file__).parent
 SAMPLE_VIDEO = ROOT / 'sample.mp4'
 VIDEO_DIR = ROOT / 'videos'
 PREVIEW_DIR = ROOT / 'cache' / 'previews'
+EXPORT_DIR = ROOT / 'exports'
 VIDEO_TYPES = {'.mp4', '.mov', '.mkv', '.avi', '.m4v', '.webm'}
 FRONTEND = ROOT / 'frontend' / 'dist'
 # Browsers let any website open a WebSocket to localhost, so check who is asking
@@ -106,6 +108,11 @@ class Session:
         self.cap = None
         self.next_frame = 0
 
+    def reset(self):
+        """Forget all vehicles and snapshots, e.g. at the start of a new shift. Settings stay."""
+        self.pipeline = Pipeline(models, ocr_per_frame=12)
+        self.snapshots = Captures()
+
     def scan(self, frame, now):
         frame = self.adjuster.apply(frame)
         if self.gray:
@@ -149,6 +156,8 @@ async def scanner(ws: WebSocket, video: str | None = None):
       adjust: brightness, contrast, shadows, highlights (-1 to 1) and auto (bool); see scripts/adjust.py.
     - {"scan": seconds}: scan the video at that position. One JSON reply.
     - a binary message: scan this JPEG camera frame. One JSON reply.
+    - {"reset": true}: forget the vehicles found so far (a new shift). Replies {"reset": true};
+      scan replies that arrive before it still describe the old results.
     """
     videos = list_videos()
     if ws.headers.get('origin') not in ALLOWED_ORIGINS | {None} or (video is not None and video not in videos):
@@ -165,6 +174,10 @@ async def scanner(ws: WebSocket, video: str | None = None):
                 result = await asyncio.to_thread(session.scan_jpeg, message['bytes'])
             else:
                 command = json.loads(message['text'])
+                if command.get('reset'):
+                    session.reset()
+                    await ws.send_json({'reset': True})
+                    continue
                 if 'gray' in command or 'adjust' in command:
                     if 'gray' in command:
                         session.gray = bool(command['gray'])
@@ -204,6 +217,33 @@ async def verify(request: Request):
         except (OSError, RuntimeError, ValueError, KeyError) as exc:
             raise HTTPException(503, 'Check Ollama and the local vision model.') from exc
     return {'plate': None if result == 'unreadable' else result}
+
+
+EXPORT_NAME = re.compile(r'[A-Za-z0-9_-]{1,100}\.csv')
+MAX_EXPORT = 50_000_000
+
+
+@app.post('/api/exports')
+async def save_export(request: Request, name: str):
+    """Save a CSV report (a shift's plates) in exports/. Never overwrites: a taken name gets a number."""
+    if request.headers.get('origin') not in ALLOWED_ORIGINS | {None}:
+        raise HTTPException(403)
+    if not EXPORT_NAME.fullmatch(name):
+        raise HTTPException(400, 'Bad file name')
+    data = bytearray()
+    async for chunk in request.stream():
+        data.extend(chunk)
+        if len(data) > MAX_EXPORT:
+            raise HTTPException(413)
+    EXPORT_DIR.mkdir(exist_ok=True)
+    target = EXPORT_DIR / name
+    number = 1
+    while target.exists():
+        number += 1
+        target = EXPORT_DIR / f'{Path(name).stem}-{number}.csv'
+    target.write_bytes(data)
+    print(f'Saved {target.relative_to(ROOT)}', flush=True)
+    return {'file': target.relative_to(ROOT).as_posix()}
 
 
 @app.get('/api/videos')

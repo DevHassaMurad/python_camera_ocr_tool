@@ -14,6 +14,7 @@ const PATHS = {
   grid: <><rect x="4" y="4" width="7" height="7" rx="1" /><rect x="13" y="4" width="7" height="7" rx="1" /><rect x="4" y="13" width="7" height="7" rx="1" /><rect x="13" y="13" width="7" height="7" rx="1" /></>,
   reset: <path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3M4.5 4.5v4h4" />,
   close: <path d="M6 6l12 12M18 6L6 18" />,
+  clock: <><circle cx="12" cy="12" r="8.5" /><path d="M12 7.5V12l3 2" /></>,
   spark: <path d="M12 3l2 6.5L20.5 12 14 14.5 12 21l-2-6.5L3.5 12 10 9.5z" />,
   shuffle: <path d="M4 7h3.5c3 0 5 10 9 10H20M17 14l3 3-3 3M4 17h3.5c1.2 0 2.2-1.4 3-3M13.5 10c.8-1.6 1.8-3 3-3H20M17 4l3 3-3 3" />,
 }

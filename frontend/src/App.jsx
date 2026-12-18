@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { NEUTRAL } from './adjust.js'
-import { downloadCsv } from './downloadCsv.js'
+import { downloadCsv, saveCsv, stamp } from './downloadCsv.js'
 import Icon from './icons.jsx'
 import Screen, { camLabel, clock } from './Screen.jsx'
+import { countdown, hhmm, loadShifts, nextEnd, storeShifts } from './shifts.js'
 
 const MAX_SCREENS = 16
 const PRESETS = [1, 2, 4, 6, 9, 12, 16]
@@ -160,6 +161,65 @@ function ReviewRow({ id, item, answer, recent, accept, remove }) {
   )
 }
 
+function ShiftPanel({ shifts, setShifts, now, plates, saving, lastSave, error, endShift }) {
+  const [adding, setAdding] = useState('')
+  const started = new Date(shifts.startedAt)
+  const end = nextEnd(started, shifts.ends)
+  const setEnds = (ends) => setShifts((old) => ({ ...old, ends: [...new Set(ends)].sort() }))
+  function add() {
+    if (/^\d\d:\d\d$/.test(adding)) setEnds([...shifts.ends, adding])
+    setAdding('')
+  }
+  return (
+    <section className="panel shift">
+      <div className="panel-head">
+        <h2><Icon name="clock" size={14} /> Shift</h2>
+        <label className={`pill-toggle${shifts.auto ? ' on' : ''}`} title="Save the plates as CSV at each shift end">
+          <input type="checkbox" checked={shifts.auto}
+            onChange={(e) => setShifts((old) => ({ ...old, auto: e.target.checked, startedAt: e.target.checked ? Date.now() : old.startedAt }))} />
+          Auto-save
+        </label>
+      </div>
+      <div className="shift-now">
+        <div><span className="dim">Started</span> <strong>{started.toDateString() === now.toDateString()
+          ? hhmm(started) : `${started.toLocaleDateString([], { day: 'numeric', month: 'short' })} ${hhmm(started)}`}</strong></div>
+        <div><span className="dim">Plates</span> <strong>{plates}</strong></div>
+        <div className="wide">
+          {shifts.auto && end ? <><span className="dim">Ends</span> <strong>{hhmm(end)}</strong>
+            <span className="dim"> · in {countdown(end - now)}</span></>
+            : <span className="dim">{shifts.auto ? 'Add a shift end time below.' : 'Auto-save is off.'}</span>}
+        </div>
+      </div>
+      <div className="shift-ends" aria-label="Shift end times">
+        {shifts.ends.map((time) => (
+          <span key={time} className="chip">{time}
+            <button className="ghost" onClick={() => setEnds(shifts.ends.filter((t) => t !== time))}
+              aria-label={`Remove ${time}`} title="Remove"><Icon name="close" size={11} /></button>
+          </span>
+        ))}
+        <span className="add-end">
+          <input type="time" value={adding} aria-label="New shift end" onChange={(e) => setAdding(e.target.value)}
+            onKeyDown={(e) => e.key === 'Enter' && add()} />
+          <button className="small" onClick={add} disabled={!adding}>Add</button>
+        </span>
+      </div>
+      <label className="field">
+        <span>At shift end</span>
+        <select value={shifts.after} onChange={(e) => setShifts((old) => ({ ...old, after: e.target.value }))}>
+          <option value="continue">Save CSV, keep scanning</option>
+          <option value="stop">Save CSV, stop all screens</option>
+        </select>
+      </label>
+      <button onClick={() => endShift(new Date())} disabled={saving}>
+        <Icon name="download" size={14} /> {saving ? 'Saving…' : 'End shift now'}
+      </button>
+      {error && <p className="error inline" role="alert">{error}</p>}
+      {lastSave && <p className="hint small saved" title={lastSave.file}>
+        Saved {lastSave.count} plate{lastSave.count === 1 ? '' : 's'} at {hhmm(lastSave.at)}<br />{lastSave.file}</p>}
+    </section>
+  )
+}
+
 function Stat({ label, value, tone }) {
   return (
     <div className={`stat${tone ? ` ${tone}` : ''}`}>
@@ -186,6 +246,13 @@ export default function App() {
   const [removed, setRemoved] = useState({})
   const [checking, setChecking] = useState('')
   const [verifyError, setVerifyError] = useState('')
+  const [shifts, setShifts] = useState(loadShifts)
+  const [saving, setSaving] = useState(false)
+  const [lastSave, setLastSave] = useState(null)
+  const [shiftError, setShiftError] = useState('')
+  const ending = useRef(false)
+
+  useEffect(() => storeShifts(shifts), [shifts])
 
   const running = Object.values(reports).filter((report) => report.busy).length
   const scanRate = Object.values(reports).reduce((sum, report) => sum + (report.fps || 0), 0)
@@ -249,9 +316,9 @@ export default function App() {
   const reporting = Object.entries(reports).filter(([id]) => Number(id) < count && configs[id]?.report)
 
   const plates = {}
-  for (const [id, { vehicles, screen, feed }] of reporting) {
+  for (const [id, { vehicles, screen, feed, startedAt }] of reporting) {
     for (const vehicle of Object.values(vehicles)) {
-      plates[`${id}:${vehicle.id}`] = { ...vehicle, key: `${id}:${vehicle.id}`, screen, feed }
+      plates[`${id}:${vehicle.id}`] = { ...vehicle, key: `${id}:${vehicle.id}`, screen, feed, startedAt }
     }
   }
   for (const [key, vehicle] of Object.entries(accepted)) {
@@ -264,19 +331,19 @@ export default function App() {
   // Snapshots wait for review until their screen stops
   const unresolved = []
   let waiting = 0
-  for (const [id, { vehicles, captures, busy, screen, feed }] of reporting) {
+  for (const [id, { vehicles, captures, busy, screen, feed, startedAt }] of reporting) {
     if (busy) {
       waiting += Object.keys(captures).length
       continue
     }
     for (const [captureId, item] of Object.entries(captures)) {
       const key = `${id}:ai-${captureId}`
-      if (!accepted[key] && !removed[key]) unresolved.push([key, { ...item, screen, feed }])
+      if (!accepted[key] && !removed[key]) unresolved.push([key, { ...item, screen, feed, startedAt }])
     }
     for (const vehicle of Object.values(vehicles)) {
       const key = `${id}:${vehicle.id}`
       if (!accepted[key] && !removed[key] && !vehicle.reviewed && vehicle.score < REVIEW_BELOW) {
-        unresolved.push([key, { ...vehicle, time: vehicle.lastSeen, screen, feed }])
+        unresolved.push([key, { ...vehicle, time: vehicle.lastSeen, screen, feed, startedAt }])
       }
     }
   }
@@ -308,6 +375,45 @@ export default function App() {
       reads: item.reads ?? 0, firstSeen: item.firstSeen ?? item.time, lastSeen: item.time,
     } }))
   }
+
+  /** Save this shift's plates as CSV in exports/, then start the next shift (or stop, per the setting). */
+  async function endShift(end) {
+    if (ending.current) return
+    ending.current = true
+    const items = recent
+    const from = new Date(shifts.startedAt)
+    const name = `shift_${stamp(from, true)}_to_${stamp(end, true)}.csv`
+    const worth = items.length > 0 || running > 0 // no empty files for shifts nobody scanned
+    // Clear first, so plates read while the file is saved count towards the new shift
+    setCommand((c) => ({ action: shifts.after === 'stop' ? 'end-shift' : 'new-shift', n: c.n + 1 }))
+    setAnswers({})
+    setAccepted({})
+    setRemoved({})
+    setShifts((old) => ({ ...old, startedAt: end.getTime() }))
+    setShiftError('')
+    try {
+      if (!worth) return
+      setSaving(true)
+      try {
+        const file = await saveCsv(items, name)
+        setLastSave({ file, count: items.length, at: end })
+      } catch (e) {
+        downloadCsv(items, name)
+        setShiftError(`${e.message} Downloaded it instead.`)
+      }
+    } finally {
+      setSaving(false)
+      ending.current = false
+    }
+  }
+
+  // Shift ends; checked every second while the page is open (about once a minute in a background tab)
+  useEffect(() => {
+    if (!shifts.auto) return
+    const end = nextEnd(new Date(shifts.startedAt), shifts.ends)
+    // Long past, e.g. the page was closed: the shift ends now rather than at a time already gone
+    if (end && now >= end) endShift(now - end < 120000 ? end : now)
+  }, [now]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const shown = configs.slice(0, count)
   const focused = focus !== null && focus < count ? focus : null
@@ -366,6 +472,9 @@ export default function App() {
             </button>
           </div>
         </section>
+
+        <ShiftPanel shifts={shifts} setShifts={setShifts} now={now} plates={recent.length} saving={saving}
+          lastSave={lastSave} error={shiftError} endShift={endShift} />
 
         <section className="panel">
           <div className="panel-head">

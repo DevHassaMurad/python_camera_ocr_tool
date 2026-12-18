@@ -46,6 +46,8 @@ export function useScanner(canvasRef, { speed, gray, adjust, filter }) {
   const [vehicles, setVehicles] = useState({})
   const [captures, setCaptures] = useState({})
   const [progress, setProgress] = useState({ time: 0, duration: 0, fps: 0 })
+  // Wall-clock time (ms) at which a camera's scan times count from; null for videos
+  const [startedAt, setStartedAt] = useState(null)
   const session = useRef(null)
   const settings = useRef({ speed, gray, adjust, filter })
 
@@ -117,6 +119,7 @@ export function useScanner(canvasRef, { speed, gray, adjust, filter }) {
     setVehicles({})
     setCaptures({})
     setProgress({ time: 0, duration: 0, fps: 0 })
+    setStartedAt(null)
     setStatus('connecting')
 
     const video = document.createElement('video')
@@ -261,6 +264,8 @@ export function useScanner(canvasRef, { speed, gray, adjust, filter }) {
     socket.onopen = () => {
       if (!active()) return
       socket.send(JSON.stringify({ gray: settings.current.gray, adjust: settings.current.adjust }))
+      // The server counts camera scan times from about now
+      if (source === 'camera') setStartedAt(Date.now())
       setStatus('running')
       me.pump()
     }
@@ -268,7 +273,13 @@ export function useScanner(canvasRef, { speed, gray, adjust, filter }) {
     socket.onmessage = ({ data }) => {
       if (!active()) return
       const scan = JSON.parse(data)
+      if (scan.reset) {
+        me.dropping = false
+        return
+      }
       me.busy = false
+      // A scan finished before a reset still holds the old results
+      if (me.dropping) return me.pump()
       const now = performance.now()
       if (me.lastReply) {
         const fps = 1000 / (now - me.lastReply)
@@ -300,5 +311,18 @@ export function useScanner(canvasRef, { speed, gray, adjust, filter }) {
     setStatus('idle')
   }, [close])
 
-  return { status, error, vehicles, captures, progress, start, stop, setPaused }
+  /** Forget the plates found so far (a new shift) without stopping the video or camera. */
+  const reset = useCallback(() => {
+    setVehicles({})
+    setCaptures({})
+    const me = session.current
+    if (!me) return
+    me.scans = []
+    if (me.socket?.readyState === WebSocket.OPEN) {
+      me.dropping = true
+      me.socket.send(JSON.stringify({ reset: true }))
+    }
+  }, [])
+
+  return { status, error, vehicles, captures, progress, startedAt, start, stop, setPaused, reset }
 }
