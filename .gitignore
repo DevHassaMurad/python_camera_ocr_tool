@@ -262,8 +262,10 @@ Thumbs.db
 database/*
 !database/my.ini
 
-# Scanner exports and local diagnostics
+# Scanner exports, saved emails, demo recordings and local diagnostics
 exports/
+mail_outbox/
+demo/*.mp4
 /results.csv
 /vehicles.csv
 /*interpolated*.csv

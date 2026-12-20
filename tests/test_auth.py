@@ -1,4 +1,5 @@
 import os
+import re
 import tempfile
 import time
 import unittest
@@ -24,7 +25,9 @@ class AuthTests(unittest.TestCase):
         self.database = Database(os.getenv('TEST_DATABASE_URL') or f'sqlite:///{Path(self.folder.name) / "test.db"}')
         Base.metadata.drop_all(self.database.engine)
         self.database.create_tables()
-        self.auth = Auth(self.database, SECRET, {ORIGIN}, access_minutes=30)
+        self.mails = []
+        self.auth = Auth(self.database, SECRET, {ORIGIN}, access_minutes=30,
+                         send_mail=lambda to, subject, text, html: self.mails.append((to, subject, text)))
         app = FastAPI()
         self.auth.install(app)
 
@@ -123,6 +126,66 @@ class AuthTests(unittest.TestCase):
         self.assertEqual(self.new_client().post('/api/auth/login', json={'login': 'new@example.com', 'password': 'correct horse'}).status_code, 200)
         bad_setup = self.client.post('/api/users', json={'username': 'op9', 'email': 'nope', 'password': 'operator pass'})
         self.assertEqual(bad_setup.status_code, 422)
+
+    def wait_for_mail(self, count):
+        for _ in range(100):
+            if len(self.mails) >= count:
+                return self.mails[count - 1]
+            time.sleep(0.02)
+        self.fail('no email sent')
+
+    def test_password_reset_with_code(self):
+        self.setup_admin()
+        other = self.new_client()
+        other.post('/api/auth/login', json={'login': 'admin', 'password': 'correct horse'})
+        stranger = self.new_client()
+        unknown = stranger.post('/api/auth/forgot', json={'email': 'nobody@example.com'})
+        known = stranger.post('/api/auth/forgot', json={'email': 'ADMIN@example.com'})
+        self.assertEqual((unknown.status_code, known.status_code), (200, 200))
+        self.assertEqual(unknown.json()['detail'], known.json()['detail'])  # no hint which emails exist
+        to, subject, text = self.wait_for_mail(1)
+        self.assertEqual(to, 'admin@example.com')
+        code = re.search(r'code is: (\d{6})', text).group(1)
+        self.assertIn(code, subject)
+
+        wrong = '000000' if code != '000000' else '111111'
+        reply = stranger.post('/api/auth/reset/verify', json={'email': 'admin@example.com', 'code': wrong})
+        self.assertEqual(reply.status_code, 400)
+        self.assertIn('4 tries left', reply.json()['detail'])
+        verified = stranger.post('/api/auth/reset/verify', json={'email': 'admin@example.com', 'code': code})
+        self.assertEqual(verified.status_code, 200)
+        reset_token = verified.json()['reset_token']
+        self.assertEqual(stranger.post('/api/auth/reset', json={'reset_token': reset_token, 'password': 'short'}).status_code, 422)
+        done = stranger.post('/api/auth/reset', json={'reset_token': reset_token, 'password': 'brand new pass'})
+        self.assertEqual(done.status_code, 200)
+        self.assertEqual(stranger.get('/private').status_code, 200)  # signed in by the reset
+        self.assertEqual(other.get('/private').status_code, 401)  # other sessions end
+        self.assertEqual(stranger.post('/api/auth/reset', json={'reset_token': reset_token, 'password': 'another new one'}).status_code, 400)
+        self.assertEqual(self.new_client().post('/api/auth/login', json={'login': 'admin', 'password': 'correct horse'}).status_code, 401)
+        self.assertEqual(self.new_client().post('/api/auth/login', json={'login': 'admin', 'password': 'brand new pass'}).status_code, 200)
+
+    def test_password_reset_link_and_limits(self):
+        self.setup_admin()
+        browser = self.new_client()
+        browser.post('/api/auth/forgot', json={'email': 'admin@example.com'})
+        token = re.search(r'reset=(\S+)', self.wait_for_mail(1)[2]).group(1)
+        self.assertEqual(browser.post('/api/auth/reset/verify', json={'token': 'made-up'}).status_code, 400)
+        self.assertEqual(browser.post('/api/auth/reset/verify', json={'token': token}).status_code, 200)
+
+        # A new request replaces the old code; five wrong codes cancel it
+        browser.post('/api/auth/forgot', json={'email': 'admin@example.com'})
+        code = re.search(r'code is: (\d{6})', self.wait_for_mail(2)[2]).group(1)
+        self.assertEqual(browser.post('/api/auth/reset/verify', json={'token': token}).status_code, 400)
+        wrong = '000000' if code != '000000' else '111111'
+        for _ in range(5):
+            last = browser.post('/api/auth/reset/verify', json={'email': 'admin@example.com', 'code': wrong})
+        self.assertIn('Too many', last.json()['detail'])
+        self.assertEqual(browser.post('/api/auth/reset/verify', json={'email': 'admin@example.com', 'code': code}).status_code, 400)
+
+        # Three requests per email in 15 minutes
+        self.assertEqual(browser.post('/api/auth/forgot', json={'email': 'admin@example.com'}).status_code, 200)
+        self.assertEqual(browser.post('/api/auth/forgot', json={'email': 'admin@example.com'}).status_code, 429)
+        self.assertEqual(browser.post('/api/auth/forgot', json={'email': 'bad'}).status_code, 422)
 
     def test_failed_sign_ins_are_throttled(self):
         self.setup_admin()

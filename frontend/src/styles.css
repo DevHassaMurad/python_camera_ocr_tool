@@ -758,11 +758,6 @@ body:has(.login-page) { overflow: auto; }
     linear-gradient(160deg, #10151c, #0b0f14);
   border-right: 1px solid var(--border);
 }
-.login-hero::before {
-  content: ''; position: absolute; inset: 0; pointer-events: none; opacity: 0.5;
-  background-image: linear-gradient(#ffffff06 1px, transparent 1px), linear-gradient(90deg, #ffffff06 1px, transparent 1px);
-  background-size: 36px 36px; mask-image: radial-gradient(circle at 40% 40%, #000, transparent 75%);
-}
 .login-hero > * { position: relative; }
 .login-hero .auth-brand { animation: drop 420ms var(--ease) both; }
 .hero-copy { display: grid; gap: 12px; max-width: 520px; animation: rise 520ms var(--ease) 80ms both; }
@@ -835,3 +830,111 @@ body:has(.login-page) { overflow: auto; }
 .preset-card { justify-content: stretch; align-content: start; text-align: left; padding-right: 38px; }
 .preset-templates { display: flex; flex-wrap: wrap; gap: 2px 10px; }
 .preset-templates span { white-space: nowrap; }
+
+/* ---------- Sign-in hero: a highway at night ---------- */
+.login-hero {
+  gap: 28px; justify-content: flex-start;
+  background: linear-gradient(180deg, #070a10 0%, #0b1220 38%, #121a2a 52%, #07090d 100%);
+}
+.login-hero > :not(.night) { position: relative; z-index: 2; }
+.login-hero .hero-copy h1 { font-size: clamp(36px, 4vw, 56px); text-shadow: 0 2px 30px #000a; }
+.night { position: absolute; inset: 0; overflow: hidden; z-index: 0; pointer-events: none; }
+.horizon {
+  position: absolute; left: -10%; right: -10%; top: 44%; height: 34%;
+  background: radial-gradient(60% 55% at 50% 0%, #f6c91526, #ff8a3d12 40%, transparent 70%);
+  filter: blur(6px);
+}
+.horizon::after { /* faint city lights on the horizon */
+  content: ''; position: absolute; left: 0; right: 0; top: -2px; height: 3px; opacity: .55;
+  background: repeating-linear-gradient(90deg, transparent 0 18px, #ffd27a66 18px 20px, transparent 20px 31px, #9fd4ff44 31px 32px);
+  filter: blur(.6px);
+}
+.road {
+  position: absolute; left: 50%; bottom: -6%; width: 64%; height: 58%;
+  transform: translateX(-50%) perspective(380px) rotateX(58deg); transform-origin: 50% 100%;
+  background: linear-gradient(90deg, #06080b 0%, #12161c 6%, #0d1116 50%, #12161c 94%, #06080b 100%);
+  border-left: 5px solid #ffffff2e; border-right: 5px solid #ffffff2e;
+  -webkit-mask-image: linear-gradient(to bottom, transparent, #000 22%); mask-image: linear-gradient(to bottom, transparent, #000 22%);
+}
+.lane {
+  position: absolute; top: 0; bottom: 0; width: 5px; margin-left: -2.5px;
+  background: repeating-linear-gradient(to bottom, #f2f4f6cc 0 46px, transparent 46px 110px);
+  animation: lanes 0.55s linear infinite;
+}
+.lane.l1 { left: 34%; }
+.lane.l2 { left: 66%; }
+@keyframes lanes { to { background-position: 0 110px; } }
+.beam { position: absolute; top: -12%; width: 10px; height: 70px; margin-left: -5px; border-radius: 6px; animation: drive 2.8s linear infinite; }
+.beam.head { background: linear-gradient(to bottom, transparent, #fff6d6); box-shadow: 0 6px 18px 4px #fff2c066; }
+.beam.tail { background: linear-gradient(to bottom, #ff3b3b, transparent); box-shadow: 0 -6px 16px 3px #ff2a2a55; animation-direction: reverse; }
+@keyframes drive { from { top: -12%; opacity: 0; } 12% { opacity: 1; } to { top: 108%; opacity: 1; } }
+
+.hud { position: absolute; left: 50%; top: 58%; transform: translate(-50%, -50%); display: grid; justify-items: center; gap: 12px; }
+.hud-box {
+  position: relative; padding: 14px 18px; border-radius: 10px; overflow: hidden;
+  border: 2px solid #2fd27c; box-shadow: 0 0 0 1px #2fd27c33, 0 0 40px #2fd27c33, inset 0 0 30px #2fd27c14;
+  animation: lock 4.2s ease-in-out infinite;
+}
+@keyframes lock { 0%, 100% { transform: scale(1); } 6% { transform: scale(1.06); } 12% { transform: scale(1); } }
+.hud-box .hero-plate { font-size: 34px; display: block; }
+.sweep {
+  position: absolute; top: 0; bottom: 0; width: 40%; left: -45%;
+  background: linear-gradient(90deg, transparent, #2fd27c40, transparent); animation: sweep 2.1s ease-in-out infinite;
+}
+@keyframes sweep { to { left: 105%; } }
+.hud-tag {
+  display: inline-flex; align-items: center; gap: 8px; padding: 7px 13px; border-radius: 20px; font: 500 12.5px/1 var(--mono);
+  color: var(--text-2); background: #070a10cc; border: 1px solid #2fd27c55; backdrop-filter: blur(6px);
+}
+.hud-tag b { color: var(--text); }
+.hero-highlights {
+  margin-top: auto; display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; max-width: 560px;
+  animation: rise 520ms var(--ease) 260ms both;
+}
+.hero-highlights li {
+  display: grid; gap: 2px; padding: 14px 16px; border-radius: 14px;
+  background: #0a0e14b8; border: 1px solid #ffffff14; backdrop-filter: blur(8px);
+}
+.hero-highlights strong { font: 700 22px/1.1 var(--mono); color: var(--accent); letter-spacing: -.02em; }
+.hero-highlights span { font-size: 12.5px; color: var(--text-2); }
+
+/* ---------- Password reset ---------- */
+.password-row { position: relative; }
+.password-row .forgot { position: absolute; top: 0; right: 0; }
+button.link {
+  display: inline; padding: 0; border: 0; background: none; color: var(--accent); font-weight: 600; font-size: 12.5px;
+  text-decoration: underline; text-decoration-color: #f6c91555; text-underline-offset: 3px;
+}
+button.link:hover:not(:disabled) { background: none; border: 0; color: #ffdd55; text-decoration-color: currentColor; }
+button.link:disabled { color: var(--text-3); text-decoration: none; opacity: 1; }
+.back-link { justify-self: start; padding: 4px 8px 4px 4px; font-size: 13px; color: var(--text-2); margin-bottom: 4px; }
+.reset-step { display: grid; gap: 16px; }
+.login-form.reset { animation: rise 360ms var(--ease) both; }
+.login-form.reset.shake { animation: shake 420ms var(--ease); }
+.login-badge.ok { background: linear-gradient(135deg, var(--live), #19a85d); color: #04180d; box-shadow: 0 10px 30px #2fd27c30; }
+.login-head b { color: var(--text); }
+.code-input { display: grid; grid-template-columns: repeat(6, 1fr); gap: 10px; margin: 4px 0; }
+.code-input input {
+  width: 100%; height: 62px; padding: 0; text-align: center; font: 700 28px/1 var(--mono); color: var(--text); caret-color: var(--accent);
+  background: var(--bg); border: 1.5px solid var(--border-strong); border-radius: 12px;
+  transition: border-color var(--fast) var(--ease), box-shadow var(--fast) var(--ease), transform 120ms var(--spring), background var(--fast) var(--ease);
+}
+.code-input input:nth-child(3) { margin-right: 10px; } /* 123 456, easier to read */
+.code-input input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 4px #f6c91526; transform: translateY(-2px); }
+.code-input input.filled { border-color: #f6c91588; background: #f6c9150d; animation: pop 160ms var(--spring); }
+.code-input.invalid input { border-color: #ff7b6b; background: #ff5d5d0d; }
+.code-input input:disabled { opacity: .6; }
+
+@media (max-width: 900px) {
+  .night { opacity: .5; }
+  .hud { display: none; }
+  .hero-highlights { display: none; }
+}
+
+/* Night highway (SVG) */
+.night-svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.night-svg .dash { animation: dash 0.7s linear infinite; }
+@keyframes dash { to { stroke-dashoffset: -80; } }
+.horizon, .road { display: none; }
+.hud { top: 64%; }
+.hero-highlights li { background: #0a0e14d9; }

@@ -42,7 +42,7 @@ if not config.DATABASE_URL:
 app = FastAPI()
 database = Database(config.DATABASE_URL)
 auth = Auth(database, config.JWT_SECRET, ALLOWED_ORIGINS, config.ACCESS_MINUTES, config.REFRESH_DAYS,
-            config.COOKIE_SECURE)
+            config.COOKIE_SECURE, public_url=config.PUBLIC_URL)
 auth.install(app)
 signed_in = Depends(auth.current_user)
 changes = Depends(auth.check_origin)

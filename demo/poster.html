@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Plate Scanner poster</title>
+<style>
+  @font-face { font-family: 'Inter Variable'; src: url('../frontend/node_modules/@fontsource-variable/inter/files/inter-latin-wght-normal.woff2') format('woff2'); font-weight: 100 900; }
+  @font-face { font-family: 'JetBrains Mono Variable'; src: url('../frontend/node_modules/@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2') format('woff2'); font-weight: 100 800; }
+  @font-face { font-family: 'Barlow Condensed'; src: url('../frontend/node_modules/@fontsource/barlow-condensed/files/barlow-condensed-latin-700-normal.woff2') format('woff2'); font-weight: 700; }
+  :root { --accent: #f6c915; --ink: #15130a; --live: #2fd27c; --text: #eef2f6; --text-2: #aab4bf; --text-3: #6f7b88; --line: #232a34; }
+  * { box-sizing: border-box; margin: 0; }
+  html, body { width: 1080px; height: 1350px; overflow: hidden; background: #080b0f; }
+  body { font-family: 'Inter Variable', 'Segoe UI', sans-serif; color: var(--text); -webkit-font-smoothing: antialiased; }
+  .poster {
+    position: relative; width: 1080px; height: 1350px; padding: 64px 68px 56px; display: flex; flex-direction: column; overflow: hidden;
+    background:
+      radial-gradient(900px 560px at 8% -6%, #f6c91524, transparent 62%),
+      radial-gradient(760px 620px at 105% 62%, #2fd27c18, transparent 60%),
+      linear-gradient(170deg, #10151c 0%, #090c10 60%, #07090c 100%);
+  }
+  .poster::before {
+    content: ''; position: absolute; inset: 0; pointer-events: none; opacity: .55;
+    background-image: linear-gradient(#ffffff07 1px, transparent 1px), linear-gradient(90deg, #ffffff07 1px, transparent 1px);
+    background-size: 44px 44px; -webkit-mask-image: radial-gradient(circle at 30% 18%, #000, transparent 70%);
+  }
+  .poster > * { position: relative; }
+  .brand { display: flex; align-items: center; gap: 14px; }
+  .logo { font: 700 24px/1 'Barlow Condensed', sans-serif; letter-spacing: .07em; background: var(--accent); color: var(--ink);
+    padding: 7px 12px 6px; border-radius: 7px; box-shadow: inset 0 0 0 2.5px #0003; }
+  .brand strong { font-size: 22px; font-weight: 700; letter-spacing: -.01em; display: block; }
+  .brand span { font-size: 15px; color: var(--text-3); }
+  .tag { margin-left: auto; font: 600 13px/1 'JetBrains Mono Variable', monospace; letter-spacing: .08em; text-transform: uppercase;
+    color: var(--live); padding: 9px 14px; border: 1px solid #2fd27c55; border-radius: 30px; background: #2fd27c12; display: flex; gap: 9px; align-items: center; }
+  .tag i { width: 8px; height: 8px; border-radius: 50%; background: var(--live); box-shadow: 0 0 10px var(--live); }
+  h1 { margin-top: 34px; font-size: 74px; line-height: .98; font-weight: 800; letter-spacing: -.045em; }
+  h1 em { font-style: normal; color: var(--accent); }
+  .lead { margin-top: 16px; font-size: 21px; line-height: 1.45; color: var(--text-2); max-width: 880px; }
+  .lead b { color: var(--text); font-weight: 650; }
+
+  .shot { margin-top: 30px; position: relative; }
+  .window { border-radius: 16px; overflow: hidden; border: 1px solid #2f3843; background: #0b0f14;
+    box-shadow: 0 40px 90px #000c, 0 0 0 1px #0008, 0 0 80px #f6c91512; }
+  .bar { height: 34px; display: flex; align-items: center; gap: 8px; padding: 0 14px; background: #151a21; border-bottom: 1px solid var(--line); }
+  .bar i { width: 11px; height: 11px; border-radius: 50%; background: #2f3843; }
+  .bar span { margin-left: 14px; font: 500 12.5px/1 'JetBrains Mono Variable', monospace; color: var(--text-3); }
+  .window img { display: block; width: 100%; margin-bottom: -10px; } .window { max-height: 520px; }
+  .callout { position: absolute; display: flex; align-items: center; gap: 12px; padding: 12px 16px; border-radius: 14px;
+    background: #0d1218f2; border: 1px solid #f6c91566; box-shadow: 0 18px 40px #000b; }
+  .callout .plate { font: 700 27px/1 'Barlow Condensed', sans-serif; letter-spacing: .06em; background: var(--accent); color: var(--ink);
+    padding: 5px 11px 4px; border-radius: 5px; box-shadow: inset 0 0 0 2px #0003; }
+  .callout small { display: block; font: 600 12px/1.3 'JetBrains Mono Variable', monospace; color: var(--text-3); text-transform: uppercase; letter-spacing: .06em; }
+  .callout strong { font: 700 17px/1.2 'JetBrains Mono Variable', monospace; color: var(--live); }
+  .c1 { right: -26px; top: 150px; }
+  .c2 { left: -26px; bottom: 28px; border-color: #2fd27c66; }
+  .c2 .icon { width: 38px; height: 38px; border-radius: 10px; display: grid; place-items: center; background: #2fd27c1c; color: var(--live); font-size: 20px; }
+
+  .features { margin-top: 30px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+  .feature { padding: 14px 16px 13px; border-radius: 14px; background: #ffffff06; border: 1px solid var(--line); }
+  .feature b { display: flex; align-items: center; gap: 9px; font-size: 16.5px; font-weight: 700; letter-spacing: -.01em; }
+  .feature b i { font-style: normal; width: 30px; height: 30px; border-radius: 8px; display: grid; place-items: center; font-size: 16px;
+    background: #f6c9151a; border: 1px solid #f6c91540; }
+  .feature p { margin-top: 5px; font-size: 13.5px; line-height: 1.4; color: var(--text-2); }
+
+  .foot { margin-top: auto; padding-top: 20px; display: flex; align-items: center; gap: 18px; border-top: 1px solid var(--line); }
+  .stack { display: flex; flex-wrap: wrap; gap: 8px; flex: 1; }
+  .stack span { font: 600 13.5px/1 'JetBrains Mono Variable', monospace; padding: 8px 11px; border-radius: 8px; color: var(--text-2);
+    background: #ffffff08; border: 1px solid #2f3843; }
+</style>
+</head>
+<body>
+<div class="poster">
+  <div class="brand">
+    <span class="logo">AB12</span>
+    <div><strong>Plate Scanner</strong><span>Automatic number plate recognition</span></div>
+    <div class="tag"><i></i> Real-time ANPR</div>
+  </div>
+
+  <h1>Every plate,<br><em>every lane.</em></h1>
+  <p class="lead">Reads number plates from <b>live cameras and recordings</b>, even from <b>far highway angles</b> and harsh sunlight. A full web console with secure sign-in, shift reports and plate formats for your region.</p>
+
+  <div class="shot">
+    <div class="window">
+      <div class="bar"><i></i><i></i><i></i><span>localhost:8000 · Plate Scanner</span></div>
+      <img src="poster-shot.png" alt="">
+    </div>
+    <div class="callout c1"><span class="plate">AP05 JEO</span><div><small>Read · CAM 01</small><strong>100% · 3× read</strong></div></div>
+    <div class="callout c2"><span class="icon">✓</span><div><small>Highway camera</small><strong>~8 ms per plate</strong></div></div>
+  </div>
+
+  <div class="features">
+    <div class="feature"><b><i>▦</i> Video wall</b><p>Up to 16 cameras or videos at once, each started on its own.</p></div>
+    <div class="feature"><b><i>⌖</i> Distant plates</b><p>Two-stage detection reads plates only 25–60 px wide.</p></div>
+    <div class="feature"><b><i>☀</i> Any light</b><p>Sun, shade, dusk and haze presets change what the model reads.</p></div>
+    <div class="feature"><b><i>▭</i> Your formats</b><p>UK, Pakistan, India, UAE, EU, or your own. Misreads get corrected.</p></div>
+    <div class="feature"><b><i>⏱</i> Shift reports</b><p>Plates saved as CSV at every shift end, automatically.</p></div>
+    <div class="feature"><b><i>🔒</i> Secure access</b><p>JWT sign-in, Argon2, roles, MySQL. Email or user name.</p></div>
+  </div>
+
+  <div class="foot">
+    <div class="stack">
+      <span>Python</span><span>YOLOv8</span><span>OpenVINO</span><span>fast-plate-ocr</span><span>SORT</span>
+      <span>FastAPI</span><span>React</span><span>MySQL</span><span>JWT</span>
+    </div>
+  </div>
+</div>
+</body>
+</html>

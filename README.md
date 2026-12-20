@@ -71,6 +71,24 @@ How sign-in works:
 - To open the scanner to other computers, set `HOST=0.0.0.0` and serve it over HTTPS, for
   example behind a reverse proxy. Then set `COOKIE_SECURE=true` and `ALLOWED_ORIGINS`.
 
+### Password reset
+
+**Forgot password?** on the sign-in page emails a 6-digit code and a reset link to the account's
+address. The code goes into six boxes (typing moves on, pasting fills them all); the link skips that
+step. Either works once and expires after 15 minutes. Then you choose a new password, which signs
+out every other session and signs you in.
+
+Limits:
+- Five wrong codes cancel the code.
+- Three requests per email (and per address) in 15 minutes.
+- Asking for a new code cancels the previous one.
+- The reply is the same whether the email has an account or not, so nobody can find out who has one.
+- Codes are stored only as keyed hashes.
+
+To send real emails, set `SMTP_HOST` and the other mail settings in `.env` (see `.env.example`;
+Gmail needs an App Password). Without them, emails are saved as `.eml` files in `mail_outbox/`.
+Open one to see the code, which is enough when everything runs on one PC.
+
 ### Number plate formats
 
 A format is a template: `A` is a letter, `9` a digit and `?` either. Spaces and dashes only change

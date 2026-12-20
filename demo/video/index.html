@@ -1,0 +1,574 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Plate Scanner demo video</title>
+<style>
+  @font-face { font-family: 'Inter Variable'; src: url('/frontend/node_modules/@fontsource-variable/inter/files/inter-latin-wght-normal.woff2') format('woff2'); font-weight: 100 900; }
+  @font-face { font-family: 'JetBrains Mono Variable'; src: url('/frontend/node_modules/@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2') format('woff2'); font-weight: 100 800; }
+  @font-face { font-family: 'Barlow Condensed'; src: url('/frontend/node_modules/@fontsource/barlow-condensed/files/barlow-condensed-latin-700-normal.woff2') format('woff2'); font-weight: 700; }
+  :root { --accent: #f6c915; --ink: #15130a; --live: #2fd27c; --bad: #ff5d5d; --text: #eef2f6; --text-2: #aab4bf; --text-3: #6f7b88; --line: #232a34; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 1920px; height: 1080px; overflow: hidden; background: #080b0f; }
+  body { font-family: 'Inter Variable', 'Segoe UI', sans-serif; color: var(--text); -webkit-font-smoothing: antialiased; }
+  #stage { position: absolute; inset: 0; overflow: hidden;
+    background: radial-gradient(1400px 800px at 6% -10%, #f6c9151c, transparent 60%),
+                radial-gradient(1100px 900px at 108% 70%, #2fd27c12, transparent 60%),
+                linear-gradient(170deg, #10151c 0%, #090c10 60%, #07090c 100%); }
+  #stage::before { content: ''; position: absolute; inset: 0; opacity: .5;
+    background-image: linear-gradient(#ffffff07 1px, transparent 1px), linear-gradient(90deg, #ffffff07 1px, transparent 1px);
+    background-size: 56px 56px; -webkit-mask-image: radial-gradient(circle at 30% 20%, #000, transparent 75%); }
+  .scene { position: absolute; inset: 0; opacity: 0; will-change: opacity, transform; }
+  .abs { position: absolute; }
+  .mono { font-family: 'JetBrains Mono Variable', monospace; }
+  .plate { display: inline-block; font: 700 40px/1 'Barlow Condensed', sans-serif; letter-spacing: .06em; background: var(--accent);
+    color: var(--ink); padding: 7px 14px 6px; border-radius: 7px; box-shadow: inset 0 0 0 2.5px #0003; white-space: nowrap; }
+  .logo { display: inline-block; font: 700 30px/1 'Barlow Condensed', sans-serif; letter-spacing: .07em; background: var(--accent); color: var(--ink);
+    padding: 9px 15px 8px; border-radius: 8px; box-shadow: inset 0 0 0 3px #0003; }
+
+  /* heading of each chapter */
+  .head { position: absolute; left: 96px; top: 70px; }
+  .head .kicker { display: flex; align-items: center; gap: 14px; font: 650 17px/1 'JetBrains Mono Variable', monospace;
+    color: var(--accent); letter-spacing: .12em; text-transform: uppercase; }
+  .head .kicker i { font-style: normal; color: var(--ink); background: var(--accent); padding: 5px 8px; border-radius: 6px; letter-spacing: 0; }
+  .head h2 { margin-top: 16px; font-size: 56px; line-height: 1.02; font-weight: 800; letter-spacing: -.035em; }
+  .head h2 em { font-style: normal; color: var(--accent); }
+
+  .window { position: absolute; border-radius: 18px; overflow: hidden; border: 1px solid #2f3843; background: #0b0f14;
+    box-shadow: 0 50px 110px #000c, 0 0 0 1px #0008, 0 0 90px #f6c91510; }
+  .window .bar { height: 40px; display: flex; align-items: center; gap: 9px; padding: 0 16px; background: #151a21; border-bottom: 1px solid var(--line); }
+  .window .bar i { width: 12px; height: 12px; border-radius: 50%; background: #2f3843; }
+  .window .bar span { margin-left: 14px; font: 500 14px/1 'JetBrains Mono Variable', monospace; color: var(--text-3); }
+  .window img { display: block; }
+
+  /* captions */
+  #caption { position: absolute; left: 50%; bottom: 44px; transform: translateX(-50%); max-width: 1500px; text-align: center;
+    padding: 16px 30px; border-radius: 16px; background: #0a0e13e8; border: 1px solid #ffffff14; box-shadow: 0 20px 60px #000b;
+    font-size: 31px; line-height: 1.35; font-weight: 550; color: #f3f6f9; opacity: 0; width: max-content; text-wrap: balance; }
+  #brand { position: absolute; right: 70px; top: 66px; display: flex; align-items: center; gap: 14px; opacity: 0; }
+  #brand .logo { font-size: 22px; padding: 6px 11px 5px; }
+  #brand b { font-size: 21px; font-weight: 700; }
+  #progress { position: absolute; left: 0; top: 0; height: 5px; background: var(--accent); box-shadow: 0 0 14px #f6c91599; }
+
+  /* intro / outro */
+  .center { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; }
+  .center .logo { font-size: 44px; padding: 13px 24px 11px; box-shadow: inset 0 0 0 4px #0003, 0 0 90px #f6c91555; }
+  .center h1 { margin-top: 34px; font-size: 116px; line-height: 1; font-weight: 800; letter-spacing: -.05em; }
+  .center .sub { margin-top: 22px; font-size: 34px; color: var(--text-2); }
+  .center .tagline { margin-top: 30px; font-size: 54px; font-weight: 800; letter-spacing: -.035em; color: var(--accent); }
+  .stack { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; margin-top: 46px; max-width: 1300px; }
+  .stack span { font: 600 21px/1 'JetBrains Mono Variable', monospace; padding: 12px 16px; border-radius: 10px; color: var(--text-2);
+    background: #ffffff08; border: 1px solid #2f3843; }
+  .checks { display: grid; grid-template-columns: repeat(3, auto); gap: 14px 42px; margin-top: 40px; font-size: 27px; color: #d6dce3; text-align: left; }
+  .checks div::before { content: '✓  '; color: var(--live); font-weight: 800; }
+
+  /* console */
+  .spot { position: absolute; border: 3px solid var(--accent); border-radius: 12px; box-shadow: 0 0 0 9999px #05070acc, 0 0 40px #f6c91566; }
+  .tip { position: absolute; padding: 14px 20px; border-radius: 14px; background: #0d1218f5; border: 1px solid #f6c91577;
+    box-shadow: 0 18px 50px #000c; font-size: 25px; font-weight: 650; white-space: nowrap; }
+  .tip small { display: block; margin-top: 4px; font-size: 18px; font-weight: 500; color: var(--text-2); }
+
+  /* scan */
+  .panel { position: absolute; border-radius: 18px; overflow: hidden; border: 1px solid #2f3843; background: #000;
+    box-shadow: 0 40px 100px #000c; }
+  .osd { position: absolute; left: 18px; top: 16px; display: flex; gap: 10px; align-items: center; }
+  .chip { font: 700 16px/1 'JetBrains Mono Variable', monospace; padding: 8px 11px; border-radius: 7px; letter-spacing: .05em; }
+  .chip.cam { background: #1c8a52; color: #eafff3; }
+  .chip.live { background: #0009; color: var(--live); border: 1px solid #2fd27c55; display: flex; gap: 8px; align-items: center; }
+  .chip.live::before { content: ''; width: 9px; height: 9px; border-radius: 50%; background: var(--live); box-shadow: 0 0 10px var(--live); }
+  .feedbox { position: absolute; overflow: hidden; }
+  .feedbox h3 { font-size: 22px; font-weight: 700; display: flex; align-items: center; gap: 12px; height: 46px; }
+  .feedbox h3 span { font: 700 17px/1 'JetBrains Mono Variable', monospace; color: var(--accent); background: #f6c9151c; padding: 6px 10px; border-radius: 20px; }
+  .card { position: absolute; left: 0; right: 0; height: 104px; display: flex; gap: 16px; align-items: center; padding: 12px 14px;
+    border-radius: 14px; background: #10161dee; border: 1px solid var(--line); }
+  .card img { width: 128px; height: 58px; flex: none; object-fit: cover; border-radius: 6px; border: 1px solid #ffffff1a; background: #000; }
+  .card .plate { font-size: 32px; padding: 5px 10px 4px; }
+  .card .meta { margin-top: 8px; white-space: nowrap; font: 600 15px/1 'JetBrains Mono Variable', monospace; color: var(--text-3); display: flex; gap: 10px; }
+  .card .meta b { color: var(--live); font-weight: 700; }
+
+  /* distant */
+  .step { position: absolute; left: 0; right: 0; padding: 20px 22px; border-radius: 16px; background: #0f151cf2; border: 1px solid var(--line); }
+  .step .n { font: 700 15px/1 'JetBrains Mono Variable', monospace; color: var(--accent); letter-spacing: .1em; text-transform: uppercase; }
+  .step h4 { margin-top: 8px; font-size: 27px; font-weight: 700; letter-spacing: -.01em; }
+  .step p { margin-top: 6px; font-size: 19px; color: var(--text-2); }
+  .step .pics { margin-top: 14px; display: flex; align-items: center; gap: 18px; }
+  .measure { position: absolute; font: 700 20px/1 'JetBrains Mono Variable', monospace; color: var(--ink); background: var(--accent);
+    padding: 7px 10px; border-radius: 7px; white-space: nowrap; box-shadow: 0 8px 24px #000a; }
+
+  /* vote */
+  .vrow { position: absolute; left: 0; display: flex; align-items: center; gap: 26px; height: 92px; }
+  .vrow img { width: 210px; height: 70px; object-fit: cover; border-radius: 8px; border: 1px solid #ffffff1f; }
+  .vrow .label { width: 210px; font: 700 20px/1.2 'JetBrains Mono Variable', monospace; color: var(--text-3); text-align: right; }
+  .chars { display: flex; gap: 10px; }
+  .chars span { width: 64px; height: 76px; display: grid; place-items: center; border-radius: 10px; font: 700 44px/1 'JetBrains Mono Variable', monospace;
+    background: #121820; border: 1.5px solid #2a323d; color: #dfe5eb; }
+  .chars span.bad { color: var(--bad); border-color: #ff5d5d88; background: #ff5d5d14; }
+  .chars span.win { color: var(--ink); background: var(--accent); border-color: var(--accent); }
+  .vrow .score { font: 600 20px/1 'JetBrains Mono Variable', monospace; color: var(--text-3); width: 120px; }
+
+  /* light */
+  .presets { position: absolute; display: grid; gap: 14px; }
+  .preset { padding: 18px 22px; border-radius: 14px; border: 1.5px solid var(--line); background: #0f151c; }
+  .preset b { font-size: 25px; font-weight: 700; }
+  .preset p { margin-top: 5px; font-size: 18px; color: var(--text-2); }
+  .preset.on { border-color: var(--accent); background: #f6c91514; box-shadow: 0 0 40px #f6c91522; }
+
+  /* formats */
+  .tester { position: absolute; padding: 30px 34px; border-radius: 20px; background: #0f151cf5; border: 1px solid #2f3843; box-shadow: 0 40px 90px #000b; }
+  .tester .label { font: 700 16px/1 'JetBrains Mono Variable', monospace; color: var(--text-3); letter-spacing: .12em; text-transform: uppercase; }
+  .tester .input { margin-top: 14px; height: 76px; border-radius: 12px; border: 1.5px solid #f6c91588; background: #080b0f; display: flex; align-items: center;
+    padding: 0 22px; font: 600 40px/1 'JetBrains Mono Variable', monospace; letter-spacing: .08em; }
+  .tester .input u { text-decoration: none; color: var(--bad); }
+  .caret { display: inline-block; width: 3px; height: 44px; background: var(--accent); margin-left: 4px; }
+  .result { margin-top: 22px; display: flex; align-items: center; gap: 20px; font-size: 24px; color: var(--text-2); }
+  .result .plate { font-size: 46px; }
+  .result .plate u { text-decoration: none; background: var(--live); color: #04140b; border-radius: 4px; padding: 0 3px; }
+  .why { margin-top: 14px; font-size: 21px; color: var(--text-2); }
+  .why b { color: var(--live); }
+  .regions { position: absolute; display: flex; gap: 12px; flex-wrap: wrap; }
+  .regions div { padding: 12px 16px; border-radius: 12px; background: #0f151c; border: 1px solid var(--line); font-size: 20px; font-weight: 650; display: flex; gap: 12px; align-items: center; }
+  .regions .plate { font-size: 22px; padding: 4px 8px 3px; }
+
+  /* ops */
+  .csv { position: absolute; border-radius: 18px; overflow: hidden; border: 1px solid #2f3843; background: #0b0f14; box-shadow: 0 40px 90px #000c; }
+  .csv .rows { padding: 16px 22px; font: 500 19px/1.75 'JetBrains Mono Variable', monospace; color: #cfd6de; white-space: pre; }
+  .csv .rows .h { color: var(--accent); }
+  .toast { position: absolute; display: flex; align-items: center; gap: 16px; padding: 18px 24px; border-radius: 16px; background: #0d1a13f5;
+    border: 1px solid #2fd27c77; box-shadow: 0 20px 60px #000c; font-size: 23px; font-weight: 650; }
+  .toast i { font-style: normal; width: 42px; height: 42px; border-radius: 11px; display: grid; place-items: center; background: #2fd27c22; color: var(--live); font-size: 24px; }
+  .toast small { display: block; margin-top: 3px; font: 500 17px/1.2 'JetBrains Mono Variable', monospace; color: var(--text-2); }
+  .badge { position: absolute; display: flex; align-items: center; gap: 12px; padding: 13px 18px; border-radius: 14px; background: #0d1218f5;
+    border: 1px solid #f6c91566; box-shadow: 0 18px 50px #000c; font-size: 22px; font-weight: 650; white-space: nowrap; }
+  .badge i { font-style: normal; color: var(--live); font-size: 14px; }
+</style>
+</head>
+<body>
+<div id="stage">
+
+  <!-- 1 intro -->
+  <section class="scene" id="intro">
+    <div class="center">
+      <span class="logo" data-a="logo">AB12</span>
+      <h1 data-a="title">Plate Scanner</h1>
+      <p class="sub" data-a="sub">Real-time number plate recognition for highway and traffic cameras</p>
+      <p class="tagline" data-a="tag">Every plate, every lane.</p>
+    </div>
+  </section>
+
+  <!-- 2 console -->
+  <section class="scene" id="console">
+    <div class="head"><div class="kicker"><i>01</i> The console</div><h2>Up to <em>16 cameras</em><br>on one video wall</h2></div>
+    <div class="window" id="cwin" style="left:700px; top:150px; width:1130px;">
+      <div class="bar"><i></i><i></i><i></i><span>localhost:8000 · Plate Scanner</span></div>
+      <div style="position:relative; width:1130px; height:706px; overflow:hidden;">
+        <img src="/build/console.png" id="cimg" style="width:1130px; height:706px; transform-origin: 50% 50%;">
+        <div class="spot" id="cspot" style="opacity:0"></div>
+      </div>
+    </div>
+    <div class="tip" id="ctip" style="left:96px; top:420px; opacity:0"></div>
+  </section>
+
+  <!-- 3 scan -->
+  <section class="scene" id="scan">
+    <div class="head"><div class="kicker"><i>02</i> Live scanning</div><h2>Every vehicle tracked, <em>every plate read</em></h2></div>
+    <div class="panel" id="spanel" style="left:96px; top:248px; width:1296px; height:729px;">
+      <canvas id="scanvas" width="1296" height="729"></canvas>
+      <div class="osd"><span class="chip cam">CAM 01</span><span class="chip live">LIVE</span></div>
+    </div>
+    <div class="feedbox" id="feed" style="left:1430px; top:248px; width:400px; height:729px;">
+      <h3>Plates read <span id="feedn">0</span></h3>
+    </div>
+  </section>
+
+  <!-- 4 distant -->
+  <section class="scene" id="distant">
+    <div class="head"><div class="kicker"><i>03</i> Distant plates</div><h2>Far-away plates, read<br><em>at full resolution</em></h2></div>
+    <div class="panel" style="left:96px; top:300px; width:1100px; height:619px;">
+      <div id="dzoom" style="position:absolute; left:0; top:0; width:1100px; height:619px; transform-origin: 0 0;">
+        <img id="dimg" style="width:1100px; height:619px; display:block">
+        <div id="dbox" style="position:absolute; border:2.5px solid var(--accent); border-radius:3px; box-shadow: 0 0 0 1px #0008, 0 0 18px #f6c915aa"></div>
+      </div>
+      <div class="measure" id="dmeasure" style="opacity:0"></div>
+    </div>
+    <div style="position:absolute; left:1240px; top:300px; width:590px; height:619px;">
+      <div class="step" id="ds1" style="top:0">
+        <div class="n">Stage 1 · YOLOv8 at 1280 px</div><h4>Find the vehicle</h4>
+        <div class="pics"><img src="/build/distant_vehicle.png" id="dveh" style="height:104px; border-radius:8px; border:1px solid #ffffff22"></div>
+      </div>
+      <div class="step" id="ds2" style="top:214px">
+        <div class="n">Stage 2 · full-resolution crop</div><h4>Search it again for the plate</h4>
+        <div class="pics"><img src="/build/distant_plate.png" style="height:78px; border-radius:6px; border:2px solid var(--accent); image-rendering:auto"></div>
+      </div>
+      <div class="step" id="ds3" style="top:428px">
+        <div class="n">Stage 3 · fast-plate-ocr</div><h4 style="display:flex; align-items:center; gap:18px">Read in about 8 ms <span class="plate" id="dplate" style="font-size:36px"></span></h4>
+      </div>
+    </div>
+  </section>
+
+  <!-- 5 vote -->
+  <section class="scene" id="vote">
+    <div class="head"><div class="kicker"><i>04</i> Reliable results</div><h2>Read many times,<br><em>settled by a vote</em></h2></div>
+    <div id="vrows" style="position:absolute; left:250px; top:330px; width:1500px; height:700px;"></div>
+  </section>
+
+  <!-- 6 light -->
+  <section class="scene" id="light">
+    <div class="head"><div class="kicker"><i>05</i> Any light</div><h2>Presets that change<br><em>what the model reads</em></h2></div>
+    <div class="panel" style="left:96px; top:300px; width:1168px; height:657px;">
+      <img id="limgA" style="position:absolute; width:1168px; height:657px">
+      <img id="limgB" style="position:absolute; width:1168px; height:657px">
+      <div class="osd"><span class="chip cam">CAM 01</span><span class="chip live" id="lname" style="color:var(--accent); border-color:#f6c91566">NORMAL</span></div>
+    </div>
+    <div class="presets" id="lpresets" style="left:1310px; top:300px; width:520px;"></div>
+  </section>
+
+  <!-- 7 formats -->
+  <section class="scene" id="formats">
+    <div class="head"><div class="kicker"><i>06</i> Your plate formats</div><h2>Misreads corrected<br><em>by position</em></h2></div>
+    <div class="window" style="left:96px; top:290px; width:900px;">
+      <div class="bar"><i></i><i></i><i></i><span>Setup · Number plate format</span></div>
+      <img src="/build/formats.png" style="width:900px; height:628px">
+    </div>
+    <div class="tester" id="tester" style="left:1050px; top:290px; width:780px;">
+      <div class="label">Try it · format AA99 AAA</div>
+      <div class="input" id="tin"></div>
+      <div class="result" id="tres"></div>
+      <div class="why" id="twhy"></div>
+    </div>
+    <div class="regions" id="regions" style="left:1050px; top:700px; width:800px;">
+      <div>UK <span class="plate">AB12 CDE</span></div>
+      <div>Pakistan <span class="plate">LEA-1234</span></div>
+      <div>India <span class="plate">MH 12 AB 1234</span></div>
+      <div>UAE <span class="plate">A 12345</span></div>
+      <div>EU <span class="plate">B-AB 1234</span></div>
+      <div>Custom <span class="plate">AA-99-AAA</span></div>
+    </div>
+  </section>
+
+  <!-- 8 ops -->
+  <section class="scene" id="ops">
+    <div class="head"><div class="kicker"><i>07</i> Operations &amp; security</div><h2>Shift reports and<br><em>secure sign-in</em></h2></div>
+    <div class="csv" style="left:96px; top:300px; width:820px; height:400px;">
+      <div class="window" style="position:static; border:0; box-shadow:none; border-radius:0"><div class="bar"><i></i><i></i><i></i><span>exports/plates_2026-12-18_1400.csv</span></div></div>
+      <div class="rows" id="csvrows"></div>
+    </div>
+    <div class="toast" id="toast" style="left:96px; top:730px; opacity:0"><i>✓</i><div>Shift ended at 14:00<small id="toastsub"></small></div></div>
+    <div class="window" id="lwin" style="left:1000px; top:300px; width:830px;">
+      <div class="bar"><i></i><i></i><i></i><span>localhost:8000 · Sign in</span></div>
+      <img src="/build/login.png" style="width:830px; height:519px">
+    </div>
+    <div class="badge" id="b0" style="left:1000px; top:876px"><i>●</i> JWT in httpOnly cookies</div>
+    <div class="badge" id="b1" style="left:1340px; top:876px"><i>●</i> Argon2 hashing</div>
+    <div class="badge" id="b2" style="left:1000px; top:876px; display:none"></div>
+    <div class="badge" id="b3" style="left:1610px; top:876px"><i>●</i> Roles · MySQL</div>
+  </section>
+
+  <!-- 9 outro -->
+  <section class="scene" id="outro">
+    <div class="center">
+      <span class="logo" data-a="logo">AB12</span>
+      <h1 data-a="title" style="font-size:96px">Plate Scanner</h1>
+      <div class="checks" data-a="checks">
+        <div>16 cameras at once</div><div>Distant highway plates</div><div>~8 ms per plate</div>
+        <div>Any light</div><div>Your plate formats</div><div>Shift reports as CSV</div>
+      </div>
+      <div class="stack" data-a="stack">
+        <span>Python</span><span>YOLOv8</span><span>OpenVINO</span><span>fast-plate-ocr</span><span>SORT</span><span>OpenCV</span>
+        <span>FastAPI</span><span>WebSockets</span><span>React</span><span>MySQL</span><span>JWT</span>
+      </div>
+      <p class="tagline" data-a="tag" style="margin-top:44px">Every plate, every lane.</p>
+    </div>
+  </section>
+
+  <div id="brand"><span class="logo">AB12</span><b>Plate Scanner</b></div>
+  <div id="caption"></div>
+  <div id="progress"></div>
+</div>
+
+<script>
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x))
+const prog = (t, a, d) => clamp((t - a) / d)
+const easeOut = (x) => 1 - Math.pow(1 - x, 3)
+const ease = (x) => (x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2)
+const lerp = (a, b, x) => a + (b - a) * x
+const $ = (id) => document.getElementById(id)
+const esc = (s) => String(s).replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c])
+
+// Fade/slide in: element appears at local time `at`
+function rise(el, t, at, d = 0.6, dy = 26) {
+  const p = easeOut(prog(t, at, d))
+  el.style.opacity = p
+  el.style.transform = `translateY(${(1 - p) * dy}px)`
+}
+
+let D, TL, images = {}
+const loadImage = (src) => images[src] || (images[src] = new Promise((ok) => {
+  const im = new Image(); im.onload = () => im.decode().then(() => ok(im), () => ok(im)); im.onerror = () => ok(null); im.src = src
+}))
+
+window.init = async (timeline) => {
+  TL = timeline
+  D = await (await fetch('/build/scan.json')).json()
+  // a plate first read in the last moments of the clip has not had time to settle: leave it out
+  D.feed = D.feed.filter((f) => f.frame < D.frames.length - 1.5 * D.fps)
+  await document.fonts.ready
+  await Promise.all([...document.images].map((im) => im.decode().catch(() => {})))
+  buildScan(); buildDistant(); buildVote(); buildLight(); buildOps()
+  await Promise.all(D.light.map((l) => loadImage('/build/' + l.file)))
+  return TL.total
+}
+
+/* ---------- scan ---------- */
+const SCALE = 1296 / 1920
+let cards = []
+const displayOf = {}
+function buildScan() {
+  for (const f of D.feed) displayOf[f.raw] = f.plate
+  const box = $('feed')
+  cards = D.feed.map((f) => {
+    const el = document.createElement('div'); el.className = 'card'
+    el.innerHTML = `<img src="/build/${f.crop}"><div><span class="plate">${esc(f.plate)}</span>
+      <div class="meta"><b>${Math.round(f.score * 100)}%</b><span>${esc(cap(f.type))}</span><span>${f.reads}× read</span></div></div>`
+    box.appendChild(el); return el
+  })
+}
+const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1)
+
+function label(ctx, text, x, y, size, bg) {
+  ctx.font = `700 ${size}px "Inter Variable", sans-serif`
+  const w = ctx.measureText(text).width + size * 0.8, h = size * 1.45
+  const left = clamp(x, 0, ctx.canvas.width - w), top = Math.max(y - h, 0)
+  ctx.fillStyle = bg; ctx.fillRect(left, top, w, h)
+  ctx.fillStyle = '#14171a'; ctx.textBaseline = 'middle'; ctx.fillText(text, left + size * 0.4, top + h / 2 + 1)
+}
+
+async function drawScan(t, dur) {
+  const n = D.frames.length
+  const i = Math.min(n - 1, Math.floor(t * D.fps))
+  const im = await loadImage(`/build/scan/${String(i).padStart(5, '0')}.jpg`)
+  // keep the cache small
+  for (const k of Object.keys(images)) if (k.includes('/scan/') && !k.endsWith(`${String(i).padStart(5, '0')}.jpg`) && !k.endsWith(`${String(i + 1).padStart(5, '0')}.jpg`)) delete images[k]
+  loadImage(`/build/scan/${String(Math.min(n - 1, i + 1)).padStart(5, '0')}.jpg`)
+  const c = $('scanvas'), ctx = c.getContext('2d')
+  // a slow push-in on the road
+  const z = lerp(1, 1.06, ease(clamp(t / dur)))
+  ctx.setTransform(z, 0, 0, z, -(z - 1) * c.width * 0.5, -(z - 1) * c.height * 0.55)
+  if (im) ctx.drawImage(im, 0, 0, c.width, c.height)
+  const fr = D.frames[i]
+  for (const [x1, y1, x2, y2, type] of fr.v) {
+    ctx.strokeStyle = '#ffffffd0'; ctx.lineWidth = 1.6
+    ctx.strokeRect(x1 * SCALE, y1 * SCALE, (x2 - x1) * SCALE, (y2 - y1) * SCALE)
+    if ((x2 - x1) * SCALE > 46) label(ctx, type, x1 * SCALE, y1 * SCALE, 11, '#ffffffd8')
+  }
+  for (const [x1, y1, x2, y2, text] of fr.p) {
+    ctx.strokeStyle = '#f6c915'; ctx.lineWidth = 2.6
+    ctx.strokeRect(x1 * SCALE, y1 * SCALE, (x2 - x1) * SCALE, (y2 - y1) * SCALE)
+    if (text && displayOf[text]) label(ctx, displayOf[text], x1 * SCALE, y1 * SCALE - 3, 16, '#f6c915')
+  }
+  ctx.setTransform(1, 0, 0, 1, 0, 0)
+  // feed: newest on top, sliding in
+  const shown = D.feed.map((f, k) => [f, k]).filter(([f]) => f.frame <= t * D.fps)
+  $('feedn').textContent = shown.length
+  cards.forEach((el) => (el.style.opacity = 0))
+  shown.reverse().forEach(([f, k], slot) => {
+    const age = t - f.frame / D.fps
+    const p = easeOut(prog(age, 0, 0.45))
+    // cards below move down smoothly as new ones arrive
+    const newer = shown.slice(0, slot).map(([g]) => easeOut(prog(t - g.frame / D.fps, 0, 0.45))).reduce((a, b) => a + b, 0)
+    const el = cards[k]
+    el.style.top = `${60 + newer * 116}px`
+    el.style.opacity = p
+    el.style.transform = `translateX(${(1 - p) * 60}px)`
+  })
+}
+
+/* ---------- distant ---------- */
+function buildDistant() {
+  const d = D.distant; if (!d) return
+  $('dimg').src = `/build/scan/${String(d.frame).padStart(5, '0')}.jpg`
+  const s = 1100 / d.sourceWidth
+  const [x1, y1, x2, y2] = d.box
+  Object.assign($('dbox').style, { left: `${x1 * s - 3}px`, top: `${y1 * s - 3}px`, width: `${(x2 - x1) * s + 6}px`, height: `${(y2 - y1) * s + 6}px` })
+  $('dplate').textContent = d.plate
+  $('dmeasure').textContent = `${d.width} px wide in a ${d.sourceWidth} px frame`
+}
+function drawDistant(t, dur) {
+  const d = D.distant; if (!d) return
+  const s = 1100 / d.sourceWidth
+  const cx = (d.box[0] + d.box[2]) / 2 * s, cy = (d.box[1] + d.box[3]) / 2 * s
+  const z = lerp(1, 2.5, ease(prog(t, 0.6, 2.6)))
+  // keep the plate near the centre as we zoom
+  const k = ease(prog(t, 0.6, 2.6))
+  const tx = lerp(0, 550 - cx * z, k) + (1 - k) * 0, ty = lerp(0, 330 - cy * z, k)
+  $('dzoom').style.transform = `translate(${tx}px, ${ty}px) scale(${z})`
+  $('dbox').style.borderWidth = `${2.5 / z}px`
+  const m = $('dmeasure'), pm = easeOut(prog(t, 3.0, 0.5))
+  m.style.opacity = pm
+  m.style.left = `${clamp(550 - 170, 10, 800)}px`; m.style.top = `${330 + ((d.box[3] - d.box[1]) * s * z) / 2 + 26 + (1 - pm) * 14}px`
+  rise($('ds1'), t, 1.0); rise($('ds2'), t, 2.4); rise($('ds3'), t, 3.8)
+}
+
+/* ---------- vote ---------- */
+let vrows = []
+function buildVote() {
+  const v = D.vote, box = $('vrows'); if (!v) return
+  const fin = v.final
+  const rows = v.reads.map((r) => {
+    const el = document.createElement('div'); el.className = 'vrow'
+    const chars = [...r.text].map((c, k) => `<span class="${c !== fin[k] ? 'bad' : ''}">${esc(c)}</span>`).join('')
+    el.innerHTML = `<img src="/build/${r.crop}"><div class="chars">${chars}</div><div class="score">${Math.round(r.score * 100)}%</div>`
+    return el
+  })
+  const result = document.createElement('div'); result.className = 'vrow'
+  result.innerHTML = `<div class="label">VOTE<br>${v.total} reads</div><div class="chars">${[...fin].map((c) => `<span class="win">${esc(c)}</span>`).join('')}</div>
+    <span class="plate" style="font-size:44px; margin-left:16px">${esc(v.display)}</span>`
+  vrows = [...rows, result]
+  vrows.forEach((el, k) => { el.style.top = `${k * 100 + (k === rows.length ? 26 : 0)}px`; box.appendChild(el) })
+}
+function drawVote(t, dur) {
+  const n = vrows.length - 1
+  const step = Math.min(0.75, (dur - 4.5) / Math.max(1, n))
+  vrows.forEach((el, k) => rise(el, t, k < n ? 0.8 + k * step : 0.8 + n * step + 0.5, 0.5, 18))
+  // the winning row glows
+  const last = vrows[n]; if (last) last.style.filter = `drop-shadow(0 0 ${18 * easeOut(prog(t, 0.8 + n * step + 0.8, 0.6))}px #f6c91566)`
+}
+
+/* ---------- light ---------- */
+const HINTS = { 'Normal': 'No adjustment', 'Bright sun': 'Pull back glare and washed-out plates', 'Shade': 'Lift dark areas under bridges and trees',
+  'Dusk': 'Brighten a dim picture without blowing out headlights', 'Haze': 'Restore contrast in fog or a dirty lens' }
+let presetEls = []
+function buildLight() {
+  const box = $('lpresets')
+  presetEls = D.light.map((l) => { const el = document.createElement('div'); el.className = 'preset'; el.innerHTML = `<b>${l.name}</b><p>${HINTS[l.name]}</p>`; box.appendChild(el); return el })
+  $('limgA').src = '/build/' + D.light[0].file
+}
+function drawLight(t, dur) {
+  const n = D.light.length, span = (dur - 1.2) / n
+  const k = clamp(Math.floor((t - 0.6) / span), 0, n - 1)
+  const into = t - 0.6 - k * span
+  const prev = Math.max(0, k - 1)
+  $('limgA').src = '/build/' + D.light[prev].file
+  $('limgB').src = '/build/' + D.light[k].file
+  $('limgB').style.opacity = k === 0 ? 1 : ease(prog(into, 0, 0.5))
+  presetEls.forEach((el, j) => el.classList.toggle('on', j === k))
+  $('lname').textContent = D.light[k].name.toUpperCase()
+  presetEls.forEach((el, j) => rise(el, t, 0.3 + j * 0.12, 0.5, 16))
+}
+
+/* ---------- formats ---------- */
+const EXAMPLES = [
+  { typed: 'AB1ZCDE', bad: 3, plate: 'AB12 CDE', fix: 3, why: '<b>Z → 2</b>: a digit belongs in that position' },
+  { typed: 'KN17CR2', bad: 6, plate: 'KN17 CRZ', fix: 7, why: '<b>2 → Z</b>: a letter belongs in that position' },
+]
+function drawFormats(t, dur) {
+  const half = (dur - 1) / 2
+  const k = t < 0.6 + half ? 0 : 1
+  const e = EXAMPLES[k], lt = t - 0.6 - k * half
+  const typed = Math.floor(clamp(lt / 1.3) * e.typed.length)
+  const shown = e.typed.slice(0, typed)
+  const blink = Math.floor(t * 2.2) % 2 === 0 || typed < e.typed.length
+  $('tin').innerHTML = [...shown].map((c, j) => (j === e.bad && lt > 1.6 ? `<u>${c}</u>` : esc(c))).join('') + (blink ? '<span class="caret"></span>' : '')
+  const pr = easeOut(prog(lt, 1.7, 0.5))
+  const plate = [...e.plate].map((c, j) => (j === e.fix ? `<u>${c}</u>` : esc(c))).join('')
+  $('tres').innerHTML = `<span>Recorded as</span><span class="plate">${plate}</span>`
+  $('tres').style.opacity = pr; $('tres').style.transform = `translateY(${(1 - pr) * 14}px)`
+  $('twhy').innerHTML = e.why; $('twhy').style.opacity = easeOut(prog(lt, 2.1, 0.5))
+  rise($('tester'), t, 0.1)
+  ;[...$('regions').children].forEach((el, j) => rise(el, t, 0.5 + j * 0.15, 0.5, 14))
+}
+
+/* ---------- ops ---------- */
+let csvLines = []
+function buildOps() {
+  const rows = D.feed.slice(0, 7).map((f, k) => `${f.plate},${f.score.toFixed(2)},CAM 01,${f.type},2026-12-18 13:5${k}:${String(10 + k * 6).padStart(2, '0')},${f.reads}`)
+  csvLines = ['<span class="h">plate,confidence,camera,vehicle,first_seen,reads</span>', ...rows.map(esc)]
+  $('toastsub').textContent = `${D.feed.length} plates saved to exports/`
+}
+function drawOps(t, dur) {
+  const n = Math.floor(clamp((t - 0.5) / 2.2) * csvLines.length)
+  $('csvrows').innerHTML = csvLines.slice(0, Math.max(1, n)).join('\n')
+  const p = easeOut(prog(t, 3.0, 0.5)); $('toast').style.opacity = p; $('toast').style.transform = `translateY(${(1 - p) * 20}px)`
+  rise($('lwin'), t, 0.3)
+  const start = Math.max(3.2, dur * 0.5)
+  for (let j = 0; j < 4; j++) rise($('b' + j), t, start + j * 0.45, 0.5, 16)
+}
+
+/* ---------- console ---------- */
+const SPOTS = [
+  { at: 1.4, r: [248, 62, 960, 790], title: 'Video wall', sub: '1 to 16 screens, each started on its own' },
+  { at: 4.2, r: [556, 0, 962, 56], title: 'Live figures', sub: 'Screens live, plates read, scans per second' },
+  { at: 7.0, r: [962, 56, 1280, 800], title: 'Plates as they are read', sub: 'Snapshot, confidence, camera, time' },
+]
+function drawConsole(t, dur) {
+  const z = lerp(1.0, 1.05, ease(clamp(t / dur)))
+  $('cimg').style.transform = `scale(${z})`
+  rise($('cwin'), t, 0, 0.8, 30)
+  const s = 1130 / 1280
+  let cur = null
+  for (const sp of SPOTS) if (t >= sp.at) cur = sp
+  const spot = $('cspot'), tip = $('ctip')
+  if (!cur) { spot.style.opacity = 0; tip.style.opacity = 0; return }
+  const p = easeOut(prog(t, cur.at, 0.5))
+  // the box around the zoomed screenshot (scale about the centre)
+  const map = (x, y) => [(x * s - 565) * z + 565, (y * s - 353) * z + 353]
+  const [x1, y1] = map(cur.r[0], cur.r[1]), [x2, y2] = map(cur.r[2], cur.r[3])
+  Object.assign(spot.style, { left: `${x1 + 3}px`, top: `${y1 + 3}px`, width: `${x2 - x1 - 6}px`, height: `${y2 - y1 - 6}px`, opacity: Math.min(1, p * 1.4) })
+  tip.innerHTML = `${cur.title}<small>${cur.sub}</small>`
+  tip.style.opacity = p; tip.style.transform = `translateX(${(1 - p) * -20}px)`
+  tip.style.top = `${440 + SPOTS.indexOf(cur) * 0}px`
+}
+
+/* ---------- intro / outro ---------- */
+function drawCenter(el, t, seq) {
+  for (const [key, at] of seq) { const x = el.querySelector(`[data-a="${key}"]`); if (x) rise(x, t, at, 0.7, 30) }
+}
+
+const DRAW = {
+  intro: (t, d) => drawCenter($('intro'), t, [['logo', 0.2], ['title', 0.5], ['sub', 1.0], ['tag', 1.8]]),
+  console: drawConsole, scan: drawScan, distant: drawDistant, vote: drawVote, light: drawLight, formats: drawFormats, ops: drawOps,
+  outro: (t, d) => drawCenter($('outro'), t, [['logo', 0.2], ['title', 0.4], ['checks', 1.0], ['stack', 1.8], ['tag', 2.6]]),
+}
+
+// Captions: the narration split at sentence ends, each shown for its share of the voice
+function captionAt(t) {
+  for (const s of TL.scenes) {
+    if (t < s.voice || t > s.voice + s.voiceDur + 0.3) continue
+    const parts = s.captions, total = parts.reduce((a, p) => a + p.length, 0)
+    let at = s.voice
+    for (const p of parts) {
+      const len = (p.length / total) * s.voiceDur
+      if (t < at + len + (p === parts[parts.length - 1] ? 0.3 : 0)) return [p, t - at, at + len - t]
+      at += len
+    }
+  }
+  return null
+}
+
+window.seek = async (t) => {
+  const waits = []
+  for (const s of TL.scenes) {
+    const el = $(s.id)
+    const fadeIn = s.id === 'intro' ? 1 : easeOut(prog(t, s.start, 0.45))
+    const fadeOut = 1 - prog(t, s.end - 0.4, 0.4)
+    const on = t >= s.start && t < s.end
+    el.style.opacity = on ? Math.min(fadeIn, s.id === 'outro' ? 1 : fadeOut) : 0
+    el.style.transform = on ? `scale(${lerp(1.015, 1, easeOut(prog(t, s.start, 0.8)))})` : ''
+    el.style.display = on ? 'block' : 'none'
+    if (on) waits.push(DRAW[s.id](t - s.start, s.end - s.start))
+  }
+  await Promise.all(waits)
+  const c = captionAt(t), cap = $('caption')
+  if (c) {
+    cap.textContent = c[0]
+    cap.style.opacity = Math.min(1, c[1] / 0.18, Math.max(0, c[2] + 0.3) / 0.18)
+  } else cap.style.opacity = 0
+  const main = TL.scenes.filter((s) => s.id !== 'intro' && s.id !== 'outro')
+  const inMain = t >= main[0].start && t < main[main.length - 1].end
+  $('brand').style.opacity = inMain ? Math.min(1, prog(t, main[0].start, 0.5), 1 - prog(t, main[main.length - 1].end - 0.5, 0.5)) : 0
+  $('progress').style.width = `${(t / TL.total) * 100}%`
+  // let the browser lay out and paint before the screenshot
+  await new Promise((r) => requestAnimationFrame(() => r()))
+}
+</script>
+</body>
+</html>

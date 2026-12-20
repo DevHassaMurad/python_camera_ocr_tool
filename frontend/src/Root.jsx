@@ -23,9 +23,13 @@ export default function Root() {
 
   const boot = useCallback(async () => {
     setState({ phase: 'loading' })
+    // Opened from the link in a password reset email: ?reset=<token>
+    const resetToken = new URLSearchParams(location.search).get('reset')
+    if (resetToken) history.replaceState(null, '', location.pathname)
     try {
       let status = await apiJson('/api/auth/status')
       if (status.setup_needed) return setState({ phase: 'setup', presets: status.presets })
+      if (resetToken) return setState({ phase: 'login', resetToken })
       if (!status.user && await refreshSession()) status = await apiJson('/api/auth/status')
       if (status.user) return enter(status.user)
       setState({ phase: 'login' })
@@ -60,7 +64,7 @@ export default function Root() {
     case 'loading': return <Loading />
     case 'problem': return <ServerProblem message={state.message} onRetry={boot} />
     case 'setup': return <Onboarding presets={state.presets} onDone={enter} />
-    case 'login': return <Login notice={state.notice} onSignedIn={enter} />
+    case 'login': return <Login notice={state.notice} resetToken={state.resetToken} onSignedIn={enter} />
     default: return <>
       <App user={state.user} plates={state.settings.plates} onSignOut={signOut} onOpenSettings={() => setSettingsOpen(true)} />
       {settingsOpen && <Settings user={state.user} settings={state.settings} onClose={() => setSettingsOpen(false)}

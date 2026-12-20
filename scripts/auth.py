@@ -8,6 +8,8 @@
 - Cookies are SameSite=Strict, and changes also need an allowed Origin header, against CSRF.
 """
 import hashlib
+import hmac
+import logging
 import re
 import secrets
 import threading
@@ -24,8 +26,8 @@ from pydantic import BaseModel
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
-from scripts import plate_formats
-from scripts.db import RefreshToken, User, utcnow
+from scripts import mailer, plate_formats
+from scripts.db import PasswordReset, RefreshToken, User, utcnow
 
 ACCESS_COOKIE = 'access_token'
 REFRESH_COOKIE = 'refresh_token'
@@ -37,6 +39,12 @@ MIN_PASSWORD = 8
 MAX_FAILURES = 5
 FAILURE_WINDOW = 15 * 60
 PLATE_KEY = 'plate_formats'
+# Password reset: code length and lifetime, wrong codes allowed, requests per email or address
+RESET_DIGITS = 6
+RESET_MINUTES = 15
+RESET_ATTEMPTS = 5
+RESET_REQUESTS = 3
+RESET_PASS_MINUTES = 10  # time to choose the new password once the code is accepted
 
 hasher = PasswordHasher()
 DUMMY_HASH = hasher.hash('timing-equaliser')
@@ -94,6 +102,21 @@ class PasswordChange(BaseModel):
     new: str
 
 
+class ForgotForm(BaseModel):
+    email: str
+
+
+class VerifyForm(BaseModel):
+    email: str = ''
+    code: str = ''
+    token: str = ''  # from the link in the email, instead of email and code
+
+
+class ResetForm(BaseModel):
+    reset_token: str
+    password: str
+
+
 class EmailChange(BaseModel):
     email: str
     password: str
@@ -113,9 +136,14 @@ class UserChange(BaseModel):
 
 
 class Auth:
-    def __init__(self, database, secret, origins, access_minutes=30, refresh_days=7, secure=False):
+    def __init__(self, database, secret, origins, access_minutes=30, refresh_days=7, secure=False,
+                 public_url='http://localhost:8000', send_mail=None):
         self.db = database
         self.secret = secret
+        self.public_url = public_url
+        # send_mail(to, subject, text, html); tests pass their own
+        self.send_mail = send_mail or mailer.send
+        self.reset_requests = defaultdict(deque)
         self.origins = origins
         self.access_minutes = access_minutes
         self.refresh_days = refresh_days
@@ -199,6 +227,39 @@ class Auth:
     def _fail(self, key):
         with self.lock:
             self.failures[key].append(time.monotonic())
+
+    # ---------- Password reset ----------
+    def _code_hash(self, user_id, code):
+        """Keyed hash: a leaked database alone doesn't reveal codes (only a million exist)."""
+        return hmac.new(self.secret.encode(), f'reset:{user_id}:{code}'.encode(), hashlib.sha256).hexdigest()
+
+    def _reset_allowed(self, *keys):
+        """At most RESET_REQUESTS per email and per address in the window."""
+        with self.lock:
+            now = time.monotonic()
+            for key in keys:
+                requests = self.reset_requests[key]
+                while requests and requests[0] < now - FAILURE_WINDOW:
+                    requests.popleft()
+                if len(requests) >= RESET_REQUESTS:
+                    return False
+            for key in keys:
+                self.reset_requests[key].append(now)
+            return True
+
+    def _send_reset(self, email, username, code, token):
+        link = f'{self.public_url}/?reset={token}'
+        text, body = mailer.reset_email(username, code, link, RESET_MINUTES)
+        try:
+            self.send_mail(email, f'{code} is your Plate Scanner verification code', text, body)
+        except Exception:  # a mail failure must not reveal whether the account exists
+            logging.exception('Could not send the password reset email to %s', email)
+
+    def _reset_pass(self, reset):
+        now = int(time.time())
+        claims = {'sub': str(reset.user_id), 'rid': reset.id, 'typ': 'reset', 'iat': now,
+                  'exp': now + RESET_PASS_MINUTES * 60}
+        return jwt.encode(claims, self.secret, algorithm='HS256')
 
     # ---------- Plate formats ----------
     def load_plate_settings(self):
@@ -318,6 +379,87 @@ class Auth:
                 session.execute(update(RefreshToken).where(RefreshToken.user_id == user.id).values(revoked=True))
                 self._issue(response, session, user)  # this browser stays signed in
             return {'ok': True}
+
+        # ----- Password reset: email -> code (or link) -> new password -----
+        @router.post('/api/auth/forgot', dependencies=changes)
+        def forgot(form: ForgotForm, request: Request):
+            email = check_email(form.email)
+            address = request.client.host if request.client else '?'
+            reply = {'ok': True, 'minutes': RESET_MINUTES,
+                     'detail': 'If an account uses that email, a verification code is on its way.'}
+            if not self._reset_allowed(f'email|{email}', f'ip|{address}'):
+                raise HTTPException(429, 'Too many reset requests. Wait 15 minutes, then try again.')
+            with self.db.Session() as session, session.begin():
+                user = session.scalar(select(User).where(User.email == email))
+                if not user:
+                    return reply  # the same answer either way
+                session.execute(update(PasswordReset).where(PasswordReset.user_id == user.id, PasswordReset.used.is_(False))
+                                .values(used=True))  # only the newest code works
+                code = f'{secrets.randbelow(10 ** RESET_DIGITS):0{RESET_DIGITS}d}'
+                token = secrets.token_urlsafe(32)
+                session.add(PasswordReset(user_id=user.id, code_hash=self._code_hash(user.id, code),
+                                          token_hash=token_hash(token),
+                                          expires_at=utcnow() + timedelta(minutes=RESET_MINUTES)))
+                username = user.username
+            threading.Thread(target=self._send_reset, args=(email, username, code, token), daemon=True).start()
+            return reply
+
+        @router.post('/api/auth/reset/verify', dependencies=changes)
+        def verify_reset(form: VerifyForm):
+            wrong = HTTPException(400, 'That code is wrong or has expired.')
+            # Committed by hand: a wrong code must count even though the request fails
+            with self.db.Session() as session:
+                if form.token:
+                    reset = session.scalar(select(PasswordReset).where(PasswordReset.token_hash == token_hash(form.token)))
+                    if not reset or reset.used or reset.expires_at <= utcnow():
+                        raise HTTPException(400, 'This reset link has expired or was already used. Ask for a new code.')
+                    user = session.get(User, reset.user_id)
+                else:
+                    code = re.sub(r'\D', '', form.code)
+                    user = session.scalar(select(User).where(User.email == form.email.strip().lower()))
+                    reset = user and session.scalar(
+                        select(PasswordReset).where(PasswordReset.user_id == user.id, PasswordReset.used.is_(False),
+                                                    PasswordReset.expires_at > utcnow())
+                        .order_by(PasswordReset.id.desc()).limit(1))
+                    if not reset:
+                        raise wrong
+                    if not hmac.compare_digest(reset.code_hash, self._code_hash(user.id, code)):
+                        reset.attempts += 1
+                        if reset.attempts >= RESET_ATTEMPTS:
+                            reset.used = True
+                            session.commit()
+                            raise HTTPException(400, 'Too many wrong codes. Ask for a new code.')
+                        session.commit()
+                        left = RESET_ATTEMPTS - reset.attempts
+                        raise HTTPException(400, f'That code is wrong. {left} tr{"y" if left == 1 else "ies"} left.')
+                reply = {'reset_token': self._reset_pass(reset), 'username': user.username, 'email': user.email}
+                session.commit()
+                return reply
+
+        @router.post('/api/auth/reset', dependencies=changes)
+        def reset_password(form: ResetForm, response: Response):
+            try:
+                claims = jwt.decode(form.reset_token, self.secret, algorithms=['HS256'], options={'require': ['exp', 'sub']})
+            except jwt.PyJWTError:
+                raise HTTPException(400, 'This reset has expired. Ask for a new code.') from None
+            if claims.get('typ') != 'reset':
+                raise HTTPException(400, 'This reset has expired. Ask for a new code.')
+            password = check_password(form.password)
+            with self.db.Session() as session, session.begin():
+                reset = session.get(PasswordReset, claims.get('rid'))
+                user = session.get(User, int(claims['sub']))
+                if not reset or reset.used or not user or reset.user_id != user.id:
+                    raise HTTPException(400, 'This reset was already used. Ask for a new code.')
+                reset.used = True  # one reset per code
+                user.password_hash = hasher.hash(password)
+                user.token_version += 1
+                user.last_login = utcnow()
+                session.execute(update(RefreshToken).where(RefreshToken.user_id == user.id).values(revoked=True))
+                self._issue(response, session, user)
+            with self.lock:  # a successful reset lifts the sign-in lock for this name
+                for key in [k for k in self.failures if k.endswith(f'|{user.username}') or k.endswith(f'|{user.email}')]:
+                    self.failures.pop(key, None)
+            return {'user': user.public()}
 
         @router.post('/api/auth/email', dependencies=changes)
         def change_email(form: EmailChange, user: User = Depends(self.current_user)):

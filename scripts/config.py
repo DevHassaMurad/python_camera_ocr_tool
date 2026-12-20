@@ -22,6 +22,17 @@ PORT = int(os.getenv('PORT', '8000'))
 EXTRA_ORIGINS = {o.strip().rstrip('/') for o in os.getenv('ALLOWED_ORIGINS', '').split(',') if o.strip()}
 
 
+# Outgoing email, for password resets. Without SMTP_HOST, emails are saved in mail_outbox/ instead.
+SMTP_HOST = os.getenv('SMTP_HOST', '')
+SMTP_PORT = int(os.getenv('SMTP_PORT', '587'))
+SMTP_USER = os.getenv('SMTP_USER', '')
+SMTP_PASSWORD = os.getenv('SMTP_PASSWORD', '')
+SMTP_SECURITY = os.getenv('SMTP_SECURITY', 'starttls').lower()  # starttls | ssl | none
+MAIL_FROM = os.getenv('MAIL_FROM', SMTP_USER or 'Plate Scanner <no-reply@localhost>')
+# Address of the scanner as users open it, for links in emails
+PUBLIC_URL = os.getenv('PUBLIC_URL', f'http://localhost:{os.getenv("PORT", "8000")}').rstrip('/')
+
+
 def jwt_secret():
     """JWT_SECRET from the environment; otherwise one made on first run and kept in .jwt_secret."""
     secret = os.getenv('JWT_SECRET')
