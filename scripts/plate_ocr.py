@@ -28,7 +28,7 @@ def recognizer():
     return _recognizer
 
 
-def read_plates(crops):
+def read_plates(crops, include_invalid=False):
     """Read BGR plate crops in one batch.
 
     Returns:
@@ -42,6 +42,11 @@ def read_plates(crops):
         text = prediction.plate.upper().replace('_', '').replace(' ', '')
         score = float(np.mean(prediction.char_probs)) if text and prediction.char_probs is not None else 0.0
         plate = plate_formats.match(text) if score >= MIN_SCORE else None
+        # Preserve the baseline OCR decision for accepted formats. Retain unmatched
+        # confident text only for the separate Invalid tab, never the valid report.
+        if (plate is None and include_invalid and score >= MIN_SCORE and text.isascii()
+                and text.isalnum() and 2 <= len(text) <= plate_formats.MAX_SLOTS):
+            plate = text
         results.append((plate, score) if plate else (None, None))
     return results
 

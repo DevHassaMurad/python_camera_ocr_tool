@@ -97,3 +97,11 @@ class VisionTests(unittest.TestCase):
         self.assertIn(-1, self.update())
         self.captures.update(self.registry, [], self.frame, 1.2)
         self.assertEqual(self.captures.update(self.registry, self.plates, self.frame, 1.4), {})
+
+    def test_confirmed_invalid_plate_leaves_unread_review_queue(self):
+        self.assertIn(8, self.update())
+        rejected = VehicleRegistry()
+        rejected.observe(8, '12345678', 0.99, self.frame, 1)
+        changes = self.captures.update(self.registry, self.plates, self.frame, 2, invalid_registry=rejected)
+        self.assertEqual(changes, {8: None})
+        self.assertEqual(self.captures.update(self.registry, self.plates, self.frame, 3, invalid_registry=rejected), {})

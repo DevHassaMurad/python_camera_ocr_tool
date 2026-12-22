@@ -111,12 +111,47 @@ Scanning always reads the full-size original.
 
 The screen grid:
 
+- Each screen has a **Full frame / Zone scan** selector. Full frame is the default and keeps
+  searching everywhere. Choose Zone scan, then **Area**, to adjust the blue rectangle. Plate
+  detection and OCR start when the bottom-center of a tracked vehicle enters that area. Mode
+  and boundaries are saved per screen; picture adjustments and OCR accuracy checks apply in both modes.
+- Each feed shows tracked vehicles, valid plates and invalid formats. Vehicle totals count track
+  IDs admitted for scanning during the session; losing and reacquiring a track can count it again.
+- Video playback follows the speed dropdown independently of scanning. Detection runs in the
+  background; the video does not wait for each scan. Vehicle boxes use the original tracker
+  coordinates, while tracking preserves identity across scans and displayed boxes interpolate
+  between matching tracks.
+- **Zoom** is a separate display control: 0.5×, 1×, 1.5×, 2× and 3×. At 1× the full image fits;
+  higher values enlarge the center of the view. The image, boxes and zone scale together, while
+  detection still uses the full source frame. Zoom is saved per screen and never changes speed.
+- **Speed** uses recorded video time: 0.25× advances 0.25 seconds per real second and 0.5× advances
+  0.5 seconds. The selected rate is reapplied on load, play and resume. Old saved numeric strings
+  are normalized so the displayed choice and actual playback rate agree.
+- **Area** opens a dialog that fits the viewport even on small tiles. Close it with its close
+  button, Escape, or a click outside the panel.
+- Box labels show red for waiting or invalid formats, yellow for scanning, and green for a
+  confirmed valid plate. Vehicle labels use the original compact layout.
+
+### Valid, invalid and unread plates
+
+The **Valid** tab and normal CSV reports only contain accepted registrations. A confident reading
+that fails the configured plate formats appears in **Invalid**, with its image, confidence, source
+and reason. Invalid means a format mismatch, not a legal judgement about the registration. The
+original OCR mean-confidence and confirmation rules apply to both lists.
+
+**Edit** lets an operator correct an invalid reading to an accepted format; only an accepted correction
+enters the valid report. Removing a card dismisses it for this session. A later confirmed valid
+reading on the same tracked vehicle automatically withdraws the earlier invalid result. Unread or
+uncertain crops remain in **Review**. Enabling **Also accept plates in other formats** in Settings
+continues to treat those registrations as valid. New sessions and shifts clear both result lists.
+
+### Video wall controls
+
 - Set the number of screens (1–16) in the sidebar. The grid adapts, for example 6 screens make 3 × 2.
 - Each screen has its own source: any video or any camera. Click a screen to start it, click again to pause.
 - Each screen has its own **Gray** (scan in grayscale) and **Report** (include its plates in the report) toggles
   and its own playback speed. Screens share the CPU, so more screens means fewer scans per screen; slower speeds catch more plates.
 - **Start all** and **Stop all** control every screen. **Spread over screens** gives each idle screen a video, in order.
-- Expand a screen to full size with its ⤢ button; Esc returns to the grid.
 
 Each screen's ☀ button opens picture adjustments: brightness, contrast, shadows, highlights and
 **Auto light** (local contrast), with presets for bright sun, shade, dusk and haze. They change the
@@ -140,11 +175,16 @@ scheduling, so keep it open. In a background tab the check runs about once a min
 Highway cameras see plates only 50–100 px wide in a 4K frame. The scanner:
 
 1. finds vehicles at 1280 px (instead of the detector's usual 640 px);
-2. searches for plates inside each vehicle, cut from the full-resolution frame and enlarged,
-   which finds plates a whole-frame search misses entirely;
-3. reads them with `fast-plate-ocr` (`cct-xs-v2-global-model`), a recognizer trained on number
-   plates: about three times as many plates as EasyOCR, at ~8 ms a plate;
-4. votes over all readings of a vehicle, character by character.
+2. searches for plates inside each vehicle, cut from the full-resolution frame and resized
+   to the original detector input size of 320 px, alongside the default full-frame search;
+3. reads the original plate crop once with `fast-plate-ocr` (`cct-xs-v2-global-model`);
+4. accepts readings at the original 70% mean-confidence threshold and applies the configured formats;
+5. combines readings using the original character voting and confirmation rules: one reading at
+   90% confidence or three readings confirms a result.
+
+The added contrast/sharpening retries and crop enlargement have been removed. Live cameras use
+up to 1280 px width, as in the original implementation. The UI fits the entire image at 1×;
+optional display zoom does not change detection or OCR.
 
 Plates narrower than about 35 px, or blurred by motion, stay unreadable; aim or zoom the
 camera so plates are at least 50 px wide.

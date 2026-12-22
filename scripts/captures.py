@@ -32,7 +32,7 @@ class Captures:
         self.recent = {}
         self.untracked = 0
 
-    def update(self, registry, plates, frame, now):
+    def update(self, registry, plates, frame, now, invalid_registry=None):
         changes = {}
         # Track IDs are preferred. Match nearby detections briefly when SORT
         # loses a vehicle, without assigning two simultaneous plates to one ID.
@@ -66,7 +66,8 @@ class Captures:
             used.add(track)
             self.recent[track] = (now, x, y, w)
             record = registry.get(track)
-            if record and record.confirmed:
+            invalid = invalid_registry.get(track) if invalid_registry else None
+            if (record and record.confirmed) or (invalid and invalid.confirmed):
                 continue
             score = plate_quality(crop, plate['score'])
             best, key = self.quality.get(track, (0, track))
@@ -79,7 +80,8 @@ class Captures:
                                 crop='data:image/jpeg;base64,' + base64.b64encode(jpeg).decode())
         for track, (_, key) in list(self.quality.items()):
             record = registry.get(track)
-            if record and record.confirmed:
+            invalid = invalid_registry.get(track) if invalid_registry else None
+            if (record and record.confirmed) or (invalid and invalid.confirmed):
                 changes[key] = None
                 del self.quality[track]
         return changes

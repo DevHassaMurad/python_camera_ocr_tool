@@ -105,6 +105,16 @@ class VehicleRegistry:
     def get(self, track_id):
         return self.vehicles.get(self.by_track.get(track_id))
 
+    def remove_track(self, track_id):
+        """Withdraw an outdated rejected record when this track gains a valid confirmed plate."""
+        record = self.get(track_id)
+        if record is None:
+            return
+        del self.vehicles[record.id]
+        self.by_track = {track: key for track, key in self.by_track.items() if key != record.id}
+        self.changed.discard(record.id)
+        self.removed.add(record.id)
+
     def mark_side_by_side(self, track_ids):
         """Plates visible in the same frame are different vehicles, even if they look alike."""
         visible = {self.by_track[t] for t in track_ids if t in self.by_track}

@@ -1,4 +1,5 @@
 const PATHS = {
+  area: <><rect x="4" y="4" width="16" height="16" rx="2" strokeDasharray="3 3" /><path d="M9 12h6M12 9v6" /></>,
   play: <path d="M7 4.5v15l12.5-7.5z" fill="currentColor" stroke="none" />,
   pause: <><rect x="6" y="4.5" width="4" height="15" rx="1" fill="currentColor" stroke="none" /><rect x="14" y="4.5" width="4" height="15" rx="1" fill="currentColor" stroke="none" /></>,
   stop: <rect x="6" y="6" width="12" height="12" rx="1.5" fill="currentColor" stroke="none" />,

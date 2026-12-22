@@ -23,6 +23,7 @@ from scripts.pipeline import Models, Pipeline
 from scripts.preview import make_preview
 from scripts.vision import transcribe
 from scripts.captures import Captures
+from scripts.scan_zone import validate_zone
 
 ROOT = Path(__file__).parent
 SAMPLE_VIDEO = ROOT / 'sample.mp4'
@@ -112,20 +113,25 @@ def describe(record):
 def scan(pipeline, frame, now, snapshots):
     """Run the pipeline on a frame and describe the outcome for the UI."""
     vehicles, plates = pipeline.process(frame, now)
-    captures = snapshots.update(pipeline.registry, plates, frame, now)
+    captures = snapshots.update(pipeline.registry, plates, frame, now, invalid_registry=pipeline.invalid_registry)
     height, width = frame.shape[:2]
 
     def relative(box):
         return [box[0] / width, box[1] / height, box[2] / width, box[3] / height]
 
     changed, removed = pipeline.registry.drain()
+    invalid_changed, invalid_removed = pipeline.invalid_registry.drain()
     return {
-        'time': now, 'captures': captures,
-        'vehicles': [{'track': v['track_id'], 'box': relative(v['box']), 'type': v['type'], 'plate': v['plate']} for v in vehicles],
+        'time': now, 'captures': captures, 'vehicleCount': len(pipeline.seen_tracks),
+        'vehicles': [{'track': v['track_id'], 'box': relative(v['box']), 'type': v['type'],
+                      'plate': v['plate'], 'scanStatus': v['scan_status'], 'invalidPlate': v['invalid_plate']} for v in vehicles],
         'plates': [{'track': p['track_id'], 'box': relative(p['box']),
-                    'text': p['vehicle']['plate'] if p['vehicle'] else p['text']} for p in plates],
+                    'text': (p['vehicle']['plate'] or p['vehicle']['invalid_plate'] or p['text'] or p.get('invalid_text')) if p['vehicle'] else p['text'] or p.get('invalid_text'),
+                    'invalid': p.get('invalid', False) and not (p['vehicle'] and p['vehicle']['plate'])} for p in plates],
         'changed': [describe(record) for record in changed],
         'removed': removed,
+        'invalidChanged': [{**describe(record), 'reason': 'Does not match configured plate formats'} for record in invalid_changed],
+        'invalidRemoved': invalid_removed,
     }
 
 
@@ -144,7 +150,9 @@ class Session:
 
     def reset(self):
         """Forget all vehicles and snapshots, e.g. at the start of a new shift. Settings stay."""
+        zone = self.pipeline.zone
         self.pipeline = Pipeline(models, ocr_per_frame=12)
+        self.pipeline.zone = zone
         self.snapshots = Captures()
 
     def scan(self, frame, now):
@@ -219,7 +227,13 @@ async def scanner(ws: WebSocket, video: str | None = None):
                     session.reset()
                     await ws.send_json({'reset': True})
                     continue
-                if 'gray' in command or 'adjust' in command:
+                if 'gray' in command or 'adjust' in command or 'zone' in command:
+                    if 'zone' in command:
+                        try:
+                            session.pipeline.zone = validate_zone(command['zone'])
+                        except ValueError as exc:
+                            await ws.close(code=1008, reason=str(exc))
+                            break
                     if 'gray' in command:
                         session.gray = bool(command['gray'])
                     if isinstance(command.get('adjust'), dict):

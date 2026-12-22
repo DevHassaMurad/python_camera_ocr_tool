@@ -14,7 +14,7 @@ const REVIEW_BELOW = 0.85 // readings less confident than this are offered for r
 
 const screenOf = (key) => key.split(':')[0]
 
-const blank = (id) => ({ id, source: 'video', video: '', deviceId: '', gray: false, report: true, speed: 0.5, adjust: NEUTRAL })
+const blank = (id) => ({ id, source: 'video', video: '', deviceId: '', gray: false, report: true, speed: 0.5, zoom: 1, adjust: NEUTRAL, zoneEnabled: false })
 
 /** Screen count and per-screen settings, kept between visits. */
 function loadLayout() {
@@ -128,7 +128,7 @@ function ReviewRow({ id, item, answer, recent, plates, accept: acceptNow, remove
   const problem = !valid ? `Use ${describe(plates)}` : duplicate ? 'Already recorded on this screen' : ''
   const save = () => !problem && accept(value)
   return (
-    <li className={`card review${leaving ? ' leaving' : ''}`}>
+    <li className={`card review${item.reason ? ' invalid-card' : ''}${leaving ? ' leaving' : ''}`}>
       <button className="card-delete ghost icon" onClick={remove} title="Remove from review" aria-label="Remove from review">
         <Icon name="close" size={13} />
       </button>
@@ -147,6 +147,7 @@ function ReviewRow({ id, item, answer, recent, plates, accept: acceptNow, remove
           {answer && <span className="ok">{answer === item.plate ? 'AI agrees' : `AI: ${display(answer, plates)}`}</span>}
           {duplicate && <span className="warn">Already recorded</span>}
         </p>
+        {item.reason && <p className="invalid-reason">{item.reason}</p>}
         {edit !== null && <>
           <input autoFocus aria-label="Correct plate" placeholder={plates.templates[0] ? example(plates.templates[0]) : 'Plate'} value={edit} maxLength={16}
             onChange={(e) => setEdit(e.target.value.toUpperCase())}
@@ -283,7 +284,6 @@ export default function App({ user, plates: formats, onSignOut, onOpenSettings }
   const now = useClock()
   const [reports, setReports] = useState({})
   const [command, setCommand] = useState({ action: null, n: 0 })
-  const [focus, setFocus] = useState(null)
   const [leftOpen, setLeftOpen] = useState(true)
   const [rightOpen, setRightOpen] = useState(true)
   const [tab, setTab] = useState('plates')
@@ -322,11 +322,6 @@ export default function App({ user, plates: formats, onSignOut, onOpenSettings }
     })
   }, [videos])
 
-  useEffect(() => {
-    const onKey = (e) => e.key === 'Escape' && setFocus(null)
-    addEventListener('keydown', onKey)
-    return () => removeEventListener('keydown', onKey)
-  }, [])
 
   const setCount = (value) =>
     setLayout((old) => ({ ...old, count: Math.min(MAX_SCREENS, Math.max(1, Math.round(Number(value)) || 1)) }))
@@ -349,7 +344,6 @@ export default function App({ user, plates: formats, onSignOut, onOpenSettings }
     setRemoved(keep)
   }, [])
 
-  const onFocus = useCallback((id) => setFocus((old) => (old === id ? null : id)), [])
 
   function spreadVideos() {
     if (!videos?.length) return
@@ -372,8 +366,14 @@ export default function App({ user, plates: formats, onSignOut, onOpenSettings }
     if (reporting.some(([id]) => id === screenOf(key))) plates[key] = vehicle
   }
   const recent = Object.values(plates).sort((a, b) => b.lastSeen - a.lastSeen)
+  const invalid = reporting.flatMap(([id, report]) => Object.values(report.invalidPlates ?? {}).map((item) => ({
+    ...item, key: `${id}:invalid-${item.id}`, screen: report.screen, feed: report.feed,
+    startedAt: report.startedAt, time: item.lastSeen,
+  }))).filter((item) => !accepted[item.key] && !removed[item.key]).sort((a, b) => b.lastSeen - a.lastSeen)
   const query = search.toUpperCase().replace(/\s/g, '')
   const shownPlates = query ? recent.filter((v) => v.plate.includes(query)) : recent
+  const shownInvalid = query ? invalid.filter((v) => v.plate.includes(query)) : invalid
+  const trackedVehicles = Object.values(reports).reduce((total, report) => total + (report.vehicleCount ?? 0), 0)
 
   // Snapshots wait for review until their screen stops
   const unresolved = []
@@ -463,7 +463,6 @@ export default function App({ user, plates: formats, onSignOut, onOpenSettings }
   }, [now]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const shown = configs.slice(0, count)
-  const focused = focus !== null && focus < count ? focus : null
   const columns = Math.ceil(Math.sqrt(count))
   const rows = Math.ceil(count / columns)
 
@@ -482,7 +481,9 @@ export default function App({ user, plates: formats, onSignOut, onOpenSettings }
         <div className="stats-bar">
           <Stat label="Screens live" value={<>{running}<span className="dim">/{count}</span></>} bump={`${running}/${count}`}
             tone={running ? 'live' : ''} />
-          <Stat label="Plates read" value={recent.length} />
+          <Stat label="Vehicles" value={trackedVehicles} />
+          <Stat label="Valid plates" value={recent.length} tone="live" />
+          <Stat label="Invalid formats" value={invalid.length} tone={invalid.length ? 'warn' : ''} />
           <Stat label="To review" value={unresolved.length + waiting} tone={unresolved.length ? 'warn' : ''} />
           <Stat label="Scans / s" value={scanRate.toFixed(1)} bump="steady" />
         </div>
@@ -556,19 +557,24 @@ export default function App({ user, plates: formats, onSignOut, onOpenSettings }
         </section>
       </aside>
 
-      <main className={`wall${focused !== null ? ' has-focus' : ''}`}
+      <main className="wall"
         style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`, gridTemplateRows: `repeat(${rows}, minmax(0, 1fr))` }}>
         {shown.map((config, index) => (
           <Screen key={config.id} index={index} config={config} videos={videos ?? []} cameras={cameras}
-            command={command} focused={focused === config.id}
-            onChange={onChange} onReport={onReport} onStart={onStart} onFocus={onFocus} />
+            command={command}
+            onChange={onChange} onReport={onReport} onStart={onStart} />
         ))}
       </main>
 
       <aside className="side right" aria-label="Plates">
+        <div className="results-heading"><span className="eyebrow">DETECTION RESULTS</span><strong>Plate activity</strong>
+          <p>Confirmed reads, format exceptions, and review.</p></div>
         <div className="tabs" role="tablist">
           <button role="tab" aria-selected={tab === 'plates'} onClick={() => setTab('plates')}>
-            Plates <span className="badge" key={recent.length}>{recent.length}</span>
+            Valid <span className="badge" key={recent.length}>{recent.length}</span>
+          </button>
+          <button role="tab" aria-selected={tab === 'invalid'} onClick={() => setTab('invalid')}>
+            Invalid <span className={`badge${invalid.length ? ' rejected' : ''}`}>{invalid.length}</span>
           </button>
           <button role="tab" aria-selected={tab === 'review'} onClick={() => setTab('review')}>
             Review <span key={unresolved.length} className={`badge${unresolved.length ? ' alert' : ''}`}>{unresolved.length}</span>
@@ -593,6 +599,19 @@ export default function App({ user, plates: formats, onSignOut, onOpenSettings }
               <p>{query ? 'No plate matches.' : 'Plates appear here as they are read, from screens with Report on.'}</p>
             </div>
             : <ul className="feed">{shownPlates.map((vehicle) => <PlateRow key={vehicle.key} vehicle={vehicle} plates={formats} />)}</ul>}
+        </> : tab === 'invalid' ? <>
+          <div className="invalid-summary"><span className="exception-icon">!</span><div><strong>Outside accepted formats</strong>
+            <p>Readable plates that do not match your settings. These are excluded from valid-plate reports.</p></div></div>
+          <div className="toolbar"><label className="search"><Icon name="search" size={15} />
+            <input type="search" placeholder="Find an invalid plate" aria-label="Find an invalid plate" value={search}
+              onChange={(e) => setSearch(e.target.value)} /></label></div>
+          <p className="format-guide">Accepted: {describe(formats)}. Correct a misread with Edit.</p>
+          {shownInvalid.length === 0 ? <div className="empty"><span className="exception-empty">!</span>
+            <p>{query ? 'No invalid plate matches.' : 'No confirmed format exceptions.'}</p>
+            <span className="hint">Uncertain readings remain in Review.</span></div>
+            : <ul className="feed">{shownInvalid.map((item) => <ReviewRow key={item.key} id={item.key} item={item}
+              answer={undefined} recent={recent} plates={formats}
+              accept={(plate) => accept(item.key, item, plate)} remove={() => setRemoved((old) => ({ ...old, [item.key]: true }))} />)}</ul>}
         </> : <>
           <div className="toolbar">
             <p className="hint">

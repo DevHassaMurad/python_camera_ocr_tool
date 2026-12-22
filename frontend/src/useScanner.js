@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { api } from './api.js'
 import { drawFrame } from './drawFrame.js'
+import { applyPlaybackSpeed } from './playback.js'
 
 const CAMERA_WIDTH = 1280
 
@@ -36,27 +37,38 @@ function between(a, b, t) {
 /**
  * Runs scanning sessions against the server and paints the result on the canvas.
  *
- * Sample: the browser plays the video while the server scans moments slightly ahead of it, so
- * playback keeps its speed however slow scanning is. Camera: each frame is shown once scanned.
+ * Video playback follows the speed dropdown independently of scanning. The server scans
+ * slightly ahead while matching tracks are interpolated for display. Camera frames show once scanned.
  *
  * status: idle | connecting | running | paused | ended
  */
-export function useScanner(canvasRef, { speed, gray, adjust, filter }) {
+export function useScanner(canvasRef, { speed, gray, adjust, filter, zone, zoom = 1 }) {
   const [status, setStatus] = useState('idle')
   const [error, setError] = useState(null)
   const [vehicles, setVehicles] = useState({})
   const [captures, setCaptures] = useState({})
+  const [invalidPlates, setInvalidPlates] = useState({})
+  const [vehicleCount, setVehicleCount] = useState(0)
   const [progress, setProgress] = useState({ time: 0, duration: 0, fps: 0 })
   // Wall-clock time (ms) at which a camera's scan times count from; null for videos
   const [startedAt, setStartedAt] = useState(null)
   const session = useRef(null)
-  const settings = useRef({ speed, gray, adjust, filter })
+  const settings = useRef({ speed, gray, adjust, filter, zone, zoom })
 
   const applyChanges = useCallback((scans) => {
+    if (scans.length) setVehicleCount(scans.at(-1).vehicleCount ?? 0)
     const news = scans.filter((scan) => !scan.applied &&
-      (scan.changed.length || scan.removed.length || Object.keys(scan.captures ?? {}).length))
+      (scan.changed.length || scan.removed.length || scan.invalidChanged?.length || scan.invalidRemoved?.length || Object.keys(scan.captures ?? {}).length))
     scans.forEach((scan) => (scan.applied = true))
     if (!news.length) return
+    setInvalidPlates((previous) => {
+      const next = { ...previous }
+      for (const scan of news) {
+        scan.invalidRemoved?.forEach((id) => delete next[id])
+        scan.invalidChanged?.forEach((item) => (next[item.id] = item))
+      }
+      return next
+    })
     setCaptures((previous) => {
       const next = { ...previous }
       for (const scan of news) {
@@ -96,13 +108,13 @@ export function useScanner(canvasRef, { speed, gray, adjust, filter }) {
 
   // Speed, grayscale and picture adjustments can change while scanning
   useEffect(() => {
-    settings.current = { speed, gray, adjust, filter }
+    settings.current = { speed, gray, adjust, filter, zone, zoom }
     const me = session.current
     if (!me) return
-    if (me.video && !me.stream) me.video.playbackRate = speed
-    if (me.socket?.readyState === WebSocket.OPEN) me.socket.send(JSON.stringify({ gray, adjust }))
+    if (me.video && !me.stream) applyPlaybackSpeed(me.video, speed)
+    if (me.socket?.readyState === WebSocket.OPEN) me.socket.send(JSON.stringify({ gray, adjust, zone }))
     me.paint?.()
-  }, [speed, gray, adjust, filter])
+  }, [speed, gray, adjust, filter, zone, zoom])
 
   const start = useCallback(async ({ source, deviceId, videoName }) => {
     close()
@@ -117,6 +129,8 @@ export function useScanner(canvasRef, { speed, gray, adjust, filter }) {
     }
 
     setError(null)
+    setInvalidPlates({})
+    setVehicleCount(0)
     setVehicles({})
     setCaptures({})
     setProgress({ time: 0, duration: 0, fps: 0 })
@@ -143,6 +157,10 @@ export function useScanner(canvasRef, { speed, gray, adjust, filter }) {
       }
     } else {
       me.video = video
+      video.onratechange = () => {
+        if (active()) applyPlaybackSpeed(video, settings.current.speed)
+      }
+      applyPlaybackSpeed(video, settings.current.speed)
       video.preload = 'auto'
       video.src = `/video/${encodeURIComponent(videoName)}`
       try {
@@ -153,7 +171,7 @@ export function useScanner(canvasRef, { speed, gray, adjust, filter }) {
       } catch {
         return fail(`Could not load ${videoName}. Check that server.py is running and the file is in videos/.`)
       }
-      video.playbackRate = settings.current.speed
+      applyPlaybackSpeed(video, settings.current.speed)
     }
     if (!active()) return
 
@@ -179,7 +197,7 @@ export function useScanner(canvasRef, { speed, gray, adjust, filter }) {
     function startCamera() {
       let sent
       let shown
-      me.paint = () => shown && canvasRef.current && drawFrame(canvasRef.current, shown.image, shown.scan, settings.current.filter)
+      me.paint = () => shown && canvasRef.current && drawFrame(canvasRef.current, shown.image, shown.scan, settings.current.filter, settings.current.zone, settings.current.zoom)
       me.pump = () => {
         if (!ready()) return
         const scale = Math.min(1, CAMERA_WIDTH / video.videoWidth)
@@ -195,7 +213,7 @@ export function useScanner(canvasRef, { speed, gray, adjust, filter }) {
         me.scans = [scan]
         applyChanges(me.scans)
         me.paint()
-        setProgress({ time: scan.time, duration: 0, fps: me.fps })
+        setProgress({ time: scan.time, duration: 0, fps: me.fps, hasFrame: true })
       }
     }
 
@@ -215,7 +233,7 @@ export function useScanner(canvasRef, { speed, gray, adjust, filter }) {
         const [a, b] = me.scans
         if (a.time <= time) applyChanges([a])
         const boxes = b ? between(a, b, Math.max(0, (time - a.time) / (b.time - a.time))) : a
-        drawFrame(canvasRef.current, video, boxes, settings.current.filter)
+        drawFrame(canvasRef.current, video, boxes, settings.current.filter, settings.current.zone, settings.current.zoom)
       }
 
       me.pump = () => {
@@ -244,7 +262,10 @@ export function useScanner(canvasRef, { speed, gray, adjust, filter }) {
       }
 
       me.play = () => {
-        if (playing && !me.paused) video.play().catch((e) => e.name !== 'AbortError' && fail(`Could not play the video: ${e.message}`))
+        if (playing && !me.paused) {
+          applyPlaybackSpeed(video, settings.current.speed)
+          video.play().catch((e) => e.name !== 'AbortError' && fail(`Could not play the video: ${e.message}`))
+        }
       }
 
       const onFrame = (_, { mediaTime }) => {
@@ -256,7 +277,7 @@ export function useScanner(canvasRef, { speed, gray, adjust, filter }) {
       video.requestVideoFrameCallback(onFrame)
       video.ontimeupdate = () => {
         if (!active()) return
-        setProgress({ time: video.currentTime, duration: video.duration, fps: me.fps })
+        setProgress({ time: video.currentTime, duration: video.duration, fps: me.fps, hasFrame: true })
         me.pump() // video frames are not reported while the tab is hidden
       }
       video.onended = () => {
@@ -268,7 +289,7 @@ export function useScanner(canvasRef, { speed, gray, adjust, filter }) {
 
     socket.onopen = () => {
       if (!active()) return
-      socket.send(JSON.stringify({ gray: settings.current.gray, adjust: settings.current.adjust }))
+      socket.send(JSON.stringify({ gray: settings.current.gray, adjust: settings.current.adjust, zone: settings.current.zone }))
       // The server counts camera scan times from about now
       if (source === 'camera') setStartedAt(Date.now())
       setStatus('running')
@@ -319,6 +340,8 @@ export function useScanner(canvasRef, { speed, gray, adjust, filter }) {
 
   /** Forget the plates found so far (a new shift) without stopping the video or camera. */
   const reset = useCallback(() => {
+    setInvalidPlates({})
+    setVehicleCount(0)
     setVehicles({})
     setCaptures({})
     const me = session.current
@@ -330,5 +353,5 @@ export function useScanner(canvasRef, { speed, gray, adjust, filter }) {
     }
   }, [])
 
-  return { status, error, vehicles, captures, progress, startedAt, start, stop, setPaused, reset }
+  return { status, error, vehicles, captures, invalidPlates, vehicleCount, progress, startedAt, start, stop, setPaused, reset }
 }

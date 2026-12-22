@@ -12,8 +12,9 @@ import numpy as np
 from huggingface_hub import hf_hub_download
 from ultralytics import YOLO
 
-from scripts import plate_ocr
+from scripts import plate_ocr, plate_formats
 from scripts.registry import VehicleRegistry
+from scripts.scan_zone import contains
 from scripts.util import get_car
 from sort.sort import Sort, iou_batch
 
@@ -107,6 +108,9 @@ class Pipeline:
         # traffic moves far between them
         self.tracker = Sort(max_age=10, min_hits=2, iou_threshold=0.15)
         self.registry = VehicleRegistry()
+        self.invalid_registry = VehicleRegistry()
+        self.zone = None
+        self.seen_tracks = set()
 
     def process(self, frame, now):
         """
@@ -119,18 +123,33 @@ class Pipeline:
         """
         with self.models.lock:
             # The whole-frame plate search does not depend on the vehicles, so run it alongside
-            plate_boxes = self.models.pool.submit(self._find_plate_boxes, frame)
+            plate_boxes = self.models.pool.submit(self._find_plate_boxes, frame) if self.zone is None else None
             vehicles = self._track_vehicles(frame)
-            searched = self._search_vehicles(frame, vehicles)
-            plates = self._assign_plates(merge_boxes(plate_boxes.result() + searched), vehicles)
+            # The full-frame search overlaps the vehicle detector, but must finish
+            # before reusing the same plate model for differently sized crops.
+            whole_frame = plate_boxes.result() if plate_boxes else []
+            eligible = {key: v for key, v in vehicles.items() if contains(v['box'], frame.shape, self.zone)}
+            searched = self._search_vehicles(frame, eligible)
+            plates = self._assign_plates(merge_boxes(whole_frame + searched), eligible)
+            if self.zone is not None:
+                plates = [p for p in plates if p['track_id'] is not None]
             self._read_plates(frame, plates, now)
 
+        reading = {p['track_id'] for p in plates}
+        self.seen_tracks.update(eligible)
         for vehicle in vehicles.values():
             known = self.registry.get(vehicle['track_id'])
+            rejected = self.invalid_registry.get(vehicle['track_id'])
             if known and known.confirmed:
                 vehicle['vehicle_id'] = known.id
                 vehicle['plate'] = known.text
                 vehicle['type'] = known.type or vehicle['type']
+                self.invalid_registry.remove_track(vehicle['track_id'])
+                rejected = None
+            vehicle['scan_status'] = ('confirmed' if vehicle['plate'] else
+                                      'invalid' if rejected and rejected.confirmed else
+                                      'scanning' if vehicle['track_id'] in reading or known else 'waiting')
+            vehicle['invalid_plate'] = rejected.text if rejected and rejected.confirmed else None
         return list(vehicles.values()), plates
 
     def _track_vehicles(self, frame):
@@ -165,7 +184,8 @@ class Pipeline:
         settled = [v['box'] for v in vehicles.values()
                    if self.registry.get(v['track_id']) and self.registry.get(v['track_id']).settled]
         # A plate is at most about a third of its vehicle's width
-        candidates = [d[:4] for d in self.detections if d[2] - d[0] >= 2.5 * MIN_PLATE_WIDTH]
+        sources = self.detections if self.zone is None else [v['box'] for v in vehicles.values()]
+        candidates = [d[:4] for d in sources if d[2] - d[0] >= 2.5 * MIN_PLATE_WIDTH]
         if settled and candidates:
             done = iou_batch(np.array(candidates), np.array(settled)).max(axis=1) > 0.5
             candidates = [box for box, skip in zip(candidates, done) if not skip]
@@ -203,6 +223,7 @@ class Pipeline:
     def _read_plates(self, frame, plates, now):
         visible = [p['track_id'] for p in plates if p['track_id'] is not None]
         self.registry.mark_side_by_side(visible)
+        self.invalid_registry.mark_side_by_side(visible)
 
         queue = plates
         if self.ocr_per_frame is not None:
@@ -221,10 +242,14 @@ class Pipeline:
         for plate in queue:
             x1, y1, x2, y2 = pad_box(plate['box'], frame)
             crops.append(frame[y1:y2, x1:x2])
-        for plate, crop, (text, score) in zip(queue, crops, plate_ocr.read_plates(crops)):
+        for plate, crop, (text, score) in zip(queue, crops, plate_ocr.read_plates(crops, include_invalid=True)):
             if text is None:
                 continue
-            plate['text'], plate['text_score'] = text, float(score)
-            record = self.registry.observe(plate['track_id'], text, float(score), crop.copy(), now, visible)
+            valid = plate_formats.match(text)
+            plate['text'], plate['text_score'] = valid, float(score)
+            plate['invalid_text'] = text if valid is None else None
+            plate['invalid'] = valid is None
+            registry = self.registry if valid else self.invalid_registry
+            record = registry.observe(plate['track_id'], valid or text, float(score), crop.copy(), now, visible)
             if plate['vehicle'] and not record.types:
                 record.types[plate['vehicle']['type']] += plate['vehicle']['score']
